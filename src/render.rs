@@ -1,3 +1,4 @@
+use crate::dock::Dock;
 use crate::geometry::Area;
 use windows::{
     Win32::{
@@ -18,6 +19,7 @@ use windows::{
 };
 
 pub struct Renderer {
+    pub dock: Option<Dock>,
     pub device: ID3D11Device,
     pub output: IDXGIOutput1,
     pub context: ID3D11DeviceContext,
@@ -56,7 +58,7 @@ fn primary() -> Result<(IDXGIFactory2, IDXGIAdapter, IDXGIOutput1)> {
 }
 
 impl Renderer {
-    pub fn new(hwnd: HWND, area: Area, dpi: u32) -> Result<Self> {
+    pub fn new(hwnd: HWND, area: Area, dpi: u32, mut dock: Option<Dock>) -> Result<Self> {
         unsafe {
             let (factory, adapter, output) = primary()?;
             let name = adapter.GetDesc()?.Description;
@@ -157,7 +159,11 @@ impl Renderer {
                 Some(&mut vs),
             )?;
             device.CreatePixelShader(
-                include_bytes!(concat!(env!("OUT_DIR"), "/ps")),
+                if dock.is_some() {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/dock"))
+                } else {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/ps"))
+                },
                 None,
                 Some(&mut ps),
             )?;
@@ -174,6 +180,7 @@ impl Renderer {
             }]));
 
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let render_dpi = dock.as_ref().map_or(dpi as f32, |d| d.scale * 96.);
             let text = d2d.CreateDxgiSurfaceRenderTarget(
                 &surface,
                 &D2D1_RENDER_TARGET_PROPERTIES {
@@ -181,8 +188,8 @@ impl Renderer {
                         format,
                         alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
                     },
-                    dpiX: dpi as f32,
-                    dpiY: dpi as f32,
+                    dpiX: render_dpi,
+                    dpiY: render_dpi,
                     ..Default::default()
                 },
             )?;
@@ -207,7 +214,11 @@ impl Renderer {
                     w!("en-US"),
                 )
             };
+            if let Some(d) = &mut dock {
+                d.load_icons(&text);
+            }
             Ok(Self {
+                dock,
                 device,
                 output,
                 context,
@@ -287,7 +298,9 @@ impl Renderer {
     pub fn draw(&self, live: bool) -> Result<()> {
         self.paint(if live { "Live" } else { "Eco" })?;
         if self.frames == 0 && std::env::args().nth(2).as_deref() == Some("--snapshot") {
-            self.snapshot(if live {
+            self.snapshot(if self.dock.is_some() {
+                w!("target/dock.png")
+            } else if live {
                 w!("target/live.png")
             } else {
                 w!("target/eco.png")
@@ -303,6 +316,11 @@ impl Renderer {
             self.context.Draw(3, 0);
             self.context.OMSetRenderTargets(None, None);
             self.text.BeginDraw();
+            if let Some(dock) = &self.dock {
+                let result = dock.paint(&self.text, &self.white);
+                self.text.EndDraw(None, None)?;
+                return result;
+            }
             for (label, font, top) in [
                 ("glasshell", &self.title, 26.5),
                 (status, &self.status, 44.),
@@ -409,7 +427,7 @@ fn rim_refracts_a_stripe_after_present() -> Result<()> {
             None,
             None,
         )?;
-        let r = Renderer::new(hwnd, Area::capsule(1920, 96), 96)?;
+        let r = Renderer::new(hwnd, Area::capsule(1920, 96), 96, None)?;
         let mut bg = vec![0xff112635u32; 164 * 88];
         r.context
             .UpdateSubresource(&r.background, 0, None, bg.as_ptr().cast(), 656, 0);

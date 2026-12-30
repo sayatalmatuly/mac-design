@@ -78,7 +78,8 @@ impl Capture {
         unsafe {
             // Keep the frame while idle so DXGI can coalesce unrelated desktop damage.
             let idle = self.last_change.elapsed() >= Duration::from_millis(400);
-            let wait = 250u128.saturating_sub(self.last_poll.elapsed().as_millis());
+            let interval: u128 = if renderer.dock.is_some() { 500 } else { 250 };
+            let wait = interval.saturating_sub(self.last_poll.elapsed().as_millis());
             if idle && wait > 0 {
                 match MsgWaitForMultipleObjectsEx(
                     None,
@@ -175,7 +176,21 @@ impl Capture {
             );
             // DWM can invalidate the excluded window on every Present without changing its backdrop.
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-            context.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            // Yield to the driver instead of spinning on a GPU copy.
+            match context.Map(
+                &self.staging,
+                0,
+                D3D11_MAP_READ,
+                D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
+                Some(&mut map),
+            ) {
+                Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
+                    context.Flush();
+                    std::thread::sleep(Duration::from_millis(1));
+                    context.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+                }
+                result => result?,
+            }
             let pitch = map.RowPitch as usize;
             let bytes = std::slice::from_raw_parts(map.pData.cast::<u8>(), pitch * a.h as usize);
             let update = changed(&mut self.previous, bytes, a.w as usize, pitch);

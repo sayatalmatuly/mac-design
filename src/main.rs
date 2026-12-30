@@ -1,8 +1,11 @@
 #![windows_subsystem = "windows"]
 
+mod apps;
 mod capture;
+mod dock;
 mod geometry;
 mod render;
+mod taskbar;
 
 use capture::Capture;
 use geometry::Area;
@@ -43,7 +46,7 @@ fn fullscreen() -> bool {
             || r.top > 0
             || r.right < GetSystemMetrics(SM_CXSCREEN)
             || r.bottom < GetSystemMetrics(SM_CYSCREEN)
-            || IsZoomed(fg).as_bool()
+            || (IsZoomed(fg).as_bool() && GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION.0 != 0)
         {
             return false;
         }
@@ -56,10 +59,23 @@ fn fullscreen() -> bool {
     }
 }
 
-fn session(hwnd: HWND, live: &mut bool, baseline: bool) -> Result<bool> {
+fn session(
+    hwnd: HWND,
+    live: &mut bool,
+    mode: &str,
+    watch: &mut Option<std::process::Child>,
+) -> Result<bool> {
     unsafe {
         let dpi = GetDpiForWindow(hwnd);
-        let area = Area::capsule(GetSystemMetrics(SM_CXSCREEN), dpi);
+        let width = GetSystemMetrics(SM_CXSCREEN);
+        let dock = if mode.starts_with("--dock") {
+            Some(dock::Dock::new(width, GetSystemMetrics(SM_CYSCREEN))?)
+        } else {
+            None
+        };
+        let area = dock
+            .as_ref()
+            .map_or_else(|| Area::capsule(width, dpi), |d| d.area);
         if area.x < 0 || area.y + area.h > GetSystemMetrics(SM_CYSCREEN) {
             return Err(Error::new(E_FAIL, "Display too small"));
         }
@@ -72,7 +88,17 @@ fn session(hwnd: HWND, live: &mut bool, baseline: bool) -> Result<bool> {
             area.h,
             SWP_NOACTIVATE,
         )?;
-        let mut renderer = Renderer::new(hwnd, area, dpi)?;
+        let mut renderer = Renderer::new(hwnd, area, dpi, dock)?;
+        if let Some(d) = &mut renderer.dock {
+            d.clip(hwnd);
+            if watch.is_none() {
+                *watch = Some(taskbar::spawn()?);
+            }
+        }
+        let shell_message = RegisterWindowMessageW(w!("SHELLHOOK"));
+        let mut rescan = false;
+        let mut ticks = 0u32;
+        let mut tucked = false;
         let mut capture = None;
         let mut hidden = false;
         let mut refresh = true;
@@ -80,11 +106,11 @@ fn session(hwnd: HWND, live: &mut bool, baseline: bool) -> Result<bool> {
         loop {
             if refresh {
                 drop(capture.take());
-                hidden = fullscreen();
+                hidden = fullscreen() || tucked;
                 if hidden {
                     let _ = ShowWindow(hwnd, SW_HIDE);
                     println!("Paused");
-                } else if !baseline {
+                } else if mode != "--baseline" {
                     if *live {
                         match Capture::start(hwnd, &renderer) {
                             Ok(source) => {
@@ -128,7 +154,75 @@ fn session(hwnd: HWND, live: &mut bool, baseline: bool) -> Result<bool> {
                     refresh = true;
                 }
                 m if m == WM_APP + 1 => return Ok(true),
-                WM_TIMER => refresh = fullscreen() != hidden,
+                m if m == shell_message
+                    && matches!(
+                        msg.wParam.0 as u32,
+                        HSHELL_WINDOWCREATED | HSHELL_WINDOWDESTROYED | HSHELL_WINDOWREPLACED
+                    ) =>
+                {
+                    rescan = true
+                }
+                WM_TIMER => {
+                    if let Some(child) = watch
+                        && let Some(status) = child.try_wait()?
+                    {
+                        if !status.success() {
+                            taskbar::recover_if_alone()?;
+                        }
+                        return Ok(false);
+                    }
+                    if let Some(d) = &mut renderer.dock {
+                        ticks = ticks.wrapping_add(1);
+                        if (std::mem::take(&mut rescan) || ticks.is_multiple_of(40)) && d.sync()? {
+                            return Ok(true);
+                        }
+                        if let Ok((x, y)) = d.cursor() {
+                            tucked = d.auto_hide
+                                && if tucked {
+                                    y < 120. || !d.inside(x, y)
+                                } else {
+                                    !d.inside(x, y)
+                                };
+                            if !hidden && d.hover(hwnd, x, y) {
+                                renderer.draw(*live)?;
+                            }
+                        }
+                    }
+                    refresh = (fullscreen() || tucked) != hidden;
+                }
+                WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP
+                    if renderer.dock.is_some() =>
+                {
+                    let d = renderer.dock.as_mut().unwrap();
+                    let x = (msg.lParam.0 as i16) as f32 / d.scale;
+                    let y = ((msg.lParam.0 >> 16) as i16) as f32 / d.scale;
+                    match msg.message {
+                        WM_MOUSEMOVE => {
+                            if d.hover(hwnd, x, y) {
+                                renderer.draw(*live)?;
+                            }
+                        }
+                        WM_LBUTTONDOWN => d.press(hwnd, x),
+                        _ => {
+                            let before = *live;
+                            let result = if msg.message == WM_LBUTTONUP {
+                                d.release(x, y)
+                            } else {
+                                d.menu(hwnd, x, live)
+                            };
+                            match result {
+                                Ok(true) => return Ok(true),
+                                Ok(false) => {
+                                    refresh = before != *live;
+                                    if msg.message == WM_LBUTTONUP {
+                                        renderer.draw(*live)?;
+                                    }
+                                }
+                                Err(e) => eprintln!("{e}"),
+                            }
+                        }
+                    }
+                }
                 _ => {
                     DispatchMessageW(&msg);
                 }
@@ -138,16 +232,29 @@ fn session(hwnd: HWND, live: &mut bool, baseline: bool) -> Result<bool> {
 }
 
 fn run() -> Result<()> {
-    let mode = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "--capture".into());
-    if !matches!(mode.as_str(), "--eco" | "--capture" | "--baseline") {
+    let mode = std::env::args().nth(1).unwrap_or_else(|| "--dock".into());
+    if mode == "--restore" {
+        return taskbar::restore();
+    }
+    if mode == "--watch" {
+        return taskbar::watch(
+            std::env::args()
+                .nth(2)
+                .and_then(|p| p.parse().ok())
+                .ok_or_else(|| Error::new(E_INVALIDARG, "Missing PID"))?,
+        );
+    }
+    if !matches!(
+        mode.as_str(),
+        "--eco" | "--capture" | "--baseline" | "--dock" | "--dock-eco"
+    ) {
         return Err(Error::new(
             E_INVALIDARG,
-            "Use --capture, --eco or --baseline",
+            "Use --dock, --dock-eco, --restore, --capture, --eco or --baseline",
         ));
     }
-    let mut live = mode == "--capture";
+    let mut live = matches!(mode.as_str(), "--capture" | "--dock");
+    let mut watch = None;
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -180,7 +287,11 @@ fn run() -> Result<()> {
         if SetTimer(Some(hwnd), 1, 500, None) == 0 {
             return Err(Error::from_thread());
         }
-        while session(hwnd, &mut live, mode == "--baseline")? {}
+        let subscribed = mode.starts_with("--dock") && RegisterShellHookWindow(hwnd).as_bool();
+        while session(hwnd, &mut live, &mode, &mut watch)? {}
+        if subscribed {
+            let _ = DeregisterShellHookWindow(hwnd);
+        }
         DestroyWindow(hwnd)?;
         CoUninitialize();
     }

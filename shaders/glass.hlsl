@@ -23,6 +23,36 @@ float3 sampleAt(float2 p) {
     return backdrop.SampleLevel(linearClamp, p / size + 0.5, 0).rgb;
 }
 
+float4 dock(Vertex v) : SV_TARGET {
+    uint w, h;
+    backdrop.GetDimensions(w,h);
+    float2 extent = float2(w,h) * (124.0 / h);
+    float2 p = (v.uv - 0.5) * extent - float2(0,17);
+    float2 halfSize = float2(extent.x * 0.5 - 10,41);
+    float2 q = abs(p) - halfSize + 20;
+    float d = 20 - length(max(q,0)) - min(0,max(q.x,q.y));
+    float aa = max(fwidth(d),0.3);
+    float mask = smoothstep(-aa*0.5,aa*0.5,d);
+    float shadow = 0.45 * smoothstep(-9,1,d);
+    float2 normal = -float2(ddx(d),ddy(d)) * h / 124.0;
+    if (mask==0) return float4(0,0,0,shadow);
+    float edge = saturate(1-d/10);
+    float2 uv = v.uv + (float2(0,0.17*p.y)*(1-edge)-13*normal*edge*edge)/extent;
+    float2 delta = 0.8*normal*edge/extent;
+    float3 c = float3(backdrop.SampleLevel(linearClamp,uv+delta,0).r,
+                      backdrop.SampleLevel(linearClamp,uv,0).g,
+                      backdrop.SampleLevel(linearClamp,uv-delta,0).b);
+    float3 blur = 0;
+    [unroll] for (int i=0; i<16; ++i) {
+        float a=i*2.399963;
+        blur+=backdrop.SampleLevel(linearClamp,uv+float2(cos(a),sin(a))*sqrt(i+0.5)*1.4/extent,0).rgb;
+    }
+    c=lerp(c,blur/16,0.87-0.53*edge);
+    c=lerp(c,float3(0.045,0.155,0.21),0.40);
+    c+=(0.15+0.26*abs(normal.y))*exp(-max(0,d)*1.8)+0.055*edge;
+    return float4(saturate(c)*mask,mask+shadow*(1-mask));
+}
+
 float4 ps(Vertex v) : SV_TARGET {
     float2 p = (v.uv - 0.5) * size;
     float2 n = spine(p);

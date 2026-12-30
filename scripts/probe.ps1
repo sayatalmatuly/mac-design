@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('baseline','eco','capture')][string]$Mode = 'capture',
+    [ValidateSet('baseline','eco','capture','dock','dock-eco')][string]$Mode = 'capture',
     [ValidateRange(2,86400)][int]$Samples = 20,
     [switch]$Idle,
     [switch]$Snapshot
@@ -14,7 +14,9 @@ $p = Start-Process "$root\target\release\glasshell.exe" -WorkingDirectory $root 
 try {
     Start-Sleep -Milliseconds 750
     if ($p.HasExited) { throw 'glasshell exited at startup' }
-    & "$PSScriptRoot\measure.ps1" -LimitMB 90 -Samples $Samples -Idle:$Idle |
+    $limit = if ($Mode -like 'dock*') { 200 } else { 90 }
+    if ($Mode -like 'dock*' -and @(Get-Process glasshell).Count -lt 2) { throw 'Missing watchdog' }
+    & "$PSScriptRoot\measure.ps1" -LimitMB $limit -Samples $Samples -Idle:$Idle |
         Tee-Object -FilePath "$log.txt"
 } finally {
     if (!$p.HasExited) {
@@ -23,6 +25,6 @@ try {
     Get-Content "$log.out","$log.err" -Encoding UTF8
 }
 if ((Get-Item "$log.err").Length) { throw "See $log.err" }
-if ($Mode -eq 'capture' -and !(Select-String -Path "$log.out" -Pattern '^Live frames: [1-9]')) {
+if ($Mode -in 'capture','dock' -and !(Select-String -Path "$log.out" -Pattern '^Live frames: [1-9]')) {
     throw 'No live frame confirmed'
 }
