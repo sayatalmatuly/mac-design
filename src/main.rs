@@ -4,6 +4,7 @@ mod apps;
 mod capture;
 mod dock;
 mod geometry;
+mod menubar;
 mod render;
 mod taskbar;
 
@@ -22,12 +23,25 @@ use windows::{
 unsafe extern "system" fn window(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match message {
-            WM_CLOSE | WM_RBUTTONUP => PostQuitMessage(0),
+            WM_CLOSE | WM_RBUTTONUP => {
+                let _ = EndMenu();
+                PostQuitMessage(0);
+            }
+            // TrackPopupMenu dispatches timers here while the session loop is suspended.
+            WM_TIMER if w.0 == 1 && !taskbar::watching().unwrap_or(false) => {
+                let _ = EndMenu();
+            }
             WM_LBUTTONUP => {
                 let _ = PostMessageW(Some(hwnd), WM_APP, w, l);
             }
+            WM_SETTINGCHANGE if w.0 == SPI_SETWORKAREA.0 as usize => {}
             WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
-                let _ = PostMessageW(Some(hwnd), WM_APP + 1, w, l);
+                let _ = PostMessageW(
+                    Some(hwnd),
+                    WM_APP + 1,
+                    WPARAM(message as usize),
+                    LPARAM(w.0 as isize),
+                );
             }
             _ => return DefWindowProcW(hwnd, message, w, l),
         }
@@ -64,6 +78,7 @@ fn session(
     live: &mut bool,
     mode: &str,
     watch: &mut Option<std::process::Child>,
+    bar: &mut Option<menubar::AppBar>,
 ) -> Result<bool> {
     unsafe {
         let dpi = GetDpiForWindow(hwnd);
@@ -95,18 +110,32 @@ fn session(
                 *watch = Some(taskbar::spawn()?);
             }
         }
+        let mut menu = if let Some(bar) = bar {
+            bar.position()?;
+            Some(menubar::MenuBar::new(bar, &renderer)?)
+        } else {
+            None
+        };
         let shell_message = RegisterWindowMessageW(w!("SHELLHOOK"));
         let mut rescan = false;
         let mut ticks = 0u32;
         let mut tucked = false;
         let mut capture = None;
         let mut hidden = false;
+        let mut full = false;
         let mut refresh = true;
         let mut msg = MSG::default();
         loop {
             if refresh {
                 drop(capture.take());
-                hidden = fullscreen() || tucked;
+                full = fullscreen();
+                hidden = full || tucked;
+                if let Some(menu) = &mut menu {
+                    if *live && menu.affinity(true).is_err() {
+                        *live = false;
+                    }
+                    menu.visible(!full)?;
+                }
                 if hidden {
                     let _ = ShowWindow(hwnd, SW_HIDE);
                     println!("Paused");
@@ -130,6 +159,9 @@ fn session(
                     }
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 }
+                if !*live && let Some(menu) = &menu {
+                    menu.affinity(false)?;
+                }
                 refresh = false;
             }
             if let Some(source) = &mut capture {
@@ -145,15 +177,18 @@ fn session(
                 return Err(Error::from_thread());
             }
             match msg.message {
-                WM_QUIT => {
-                    println!("Live frames: {}", renderer.frames);
-                    return Ok(false);
-                }
+                WM_QUIT => break,
                 WM_APP => {
                     *live = !*live;
                     refresh = true;
                 }
-                m if m == WM_APP + 1 => return Ok(true),
+                m if m == WM_APP + 1 => {
+                    println!(
+                        "Display refresh: message {} parameter {}",
+                        msg.wParam.0, msg.lParam.0
+                    );
+                    return Ok(true);
+                }
                 m if m == shell_message
                     && matches!(
                         msg.wParam.0 as u32,
@@ -162,6 +197,21 @@ fn session(
                 {
                     rescan = true
                 }
+                menubar::REPOSITION => {
+                    if let Some(bar) = bar
+                        && bar.position()?
+                    {
+                        println!("AppBar moved");
+                        return Ok(true);
+                    }
+                }
+                menubar::REREGISTER => {
+                    if let Some(bar) = bar {
+                        bar.register()?;
+                        println!("Taskbar recreated");
+                        return Ok(true);
+                    }
+                }
                 WM_TIMER => {
                     if let Some(child) = watch
                         && let Some(status) = child.try_wait()?
@@ -169,11 +219,15 @@ fn session(
                         if !status.success() {
                             taskbar::recover_if_alone()?;
                         }
-                        return Ok(false);
+                        break;
                     }
                     if let Some(d) = &mut renderer.dock {
                         ticks = ticks.wrapping_add(1);
                         if (std::mem::take(&mut rescan) || ticks.is_multiple_of(40)) && d.sync()? {
+                            println!(
+                                "Dock apps changed at tick {ticks}, live frames: {}",
+                                renderer.frames
+                            );
                             return Ok(true);
                         }
                         if let Ok((x, y)) = d.cursor() {
@@ -188,7 +242,14 @@ fn session(
                             }
                         }
                     }
-                    refresh = (fullscreen() || tucked) != hidden;
+                    let now = fullscreen();
+                    refresh = now != full || (now || tucked) != hidden;
+                    if !now && let Some(menu) = &mut menu {
+                        menu.update()?;
+                    }
+                }
+                _ if menu.as_ref().is_some_and(|m| m.hwnd == msg.hwnd) => {
+                    menu.as_mut().unwrap().message(&msg)?;
                 }
                 WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP
                     if renderer.dock.is_some() =>
@@ -228,6 +289,42 @@ fn session(
                 }
             }
         }
+        println!("Live frames: {}", renderer.frames);
+        Ok(false)
+    }
+}
+
+fn overlay(
+    instance: HINSTANCE,
+    class: windows::core::PCWSTR,
+    proc: WNDPROC,
+    cursor: windows::core::PCWSTR,
+) -> Result<HWND> {
+    unsafe {
+        if RegisterClassW(&WNDCLASSW {
+            hInstance: instance,
+            lpszClassName: class,
+            lpfnWndProc: proc,
+            hCursor: LoadCursorW(None, cursor)?,
+            ..Default::default()
+        }) == 0
+        {
+            return Err(Error::from_thread());
+        }
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+            class,
+            class,
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            Some(instance),
+            None,
+        )
     }
 }
 
@@ -259,36 +356,17 @@ fn run() -> Result<()> {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
-        let class = w!("glasshell");
-        if RegisterClassW(&WNDCLASSW {
-            hInstance: instance,
-            lpszClassName: class,
-            lpfnWndProc: Some(window),
-            hCursor: LoadCursorW(None, IDC_HAND)?,
-            ..Default::default()
-        }) == 0
-        {
-            return Err(Error::from_thread());
-        }
-        let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
-            class,
-            class,
-            WS_POPUP,
-            0,
-            0,
-            1,
-            1,
-            None,
-            None,
-            Some(instance),
-            None,
-        )?;
+        let hwnd = overlay(instance, w!("glasshell"), Some(window), IDC_HAND)?;
+        let mut bar = mode
+            .starts_with("--dock")
+            .then(|| menubar::AppBar::new(instance))
+            .transpose()?;
         if SetTimer(Some(hwnd), 1, 500, None) == 0 {
             return Err(Error::from_thread());
         }
         let subscribed = mode.starts_with("--dock") && RegisterShellHookWindow(hwnd).as_bool();
-        while session(hwnd, &mut live, &mode, &mut watch)? {}
+        while session(hwnd, &mut live, &mode, &mut watch, &mut bar)? {}
+        drop(bar);
         if subscribed {
             let _ = DeregisterShellHookWindow(hwnd);
         }

@@ -26,14 +26,83 @@ pub struct Renderer {
     pub background: ID3D11Texture2D,
     pub area: Area,
     pub frames: u64,
-    swap: IDXGISwapChain1,
-    _target: IDCompositionTarget,
-    _composition: IDCompositionDevice,
+    surface: Surface,
+    composition: IDCompositionDevice,
+    factory: IDXGIFactory2,
     view: ID3D11RenderTargetView,
-    text: ID2D1RenderTarget,
     white: ID2D1SolidColorBrush,
     title: IDWriteTextFormat,
     status: IDWriteTextFormat,
+}
+
+pub struct Surface {
+    swap: IDXGISwapChain1,
+    _target: IDCompositionTarget,
+    pub text: ID2D1RenderTarget,
+}
+
+impl Surface {
+    fn new(
+        hwnd: HWND,
+        area: Area,
+        render_dpi: f32,
+        factory: &IDXGIFactory2,
+        device: &ID3D11Device,
+        composition: &IDCompositionDevice,
+    ) -> Result<Self> {
+        unsafe {
+            let (width, height) = (area.w as u32, area.h as u32);
+            let format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            let samples = DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            };
+            let swap = factory.CreateSwapChainForComposition(
+                device,
+                &DXGI_SWAP_CHAIN_DESC1 {
+                    Width: width,
+                    Height: height,
+                    Format: format,
+                    SampleDesc: samples,
+                    BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                    BufferCount: 2,
+                    SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                    AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                    ..Default::default()
+                },
+                None,
+            )?;
+            let target = composition.CreateTargetForHwnd(hwnd, true)?;
+            let visual = composition.CreateVisual()?;
+            visual.SetContent(&swap)?;
+            target.SetRoot(&visual)?;
+            composition.Commit()?;
+
+            let surface: IDXGISurface = swap.GetBuffer(0)?;
+            let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let text = d2d.CreateDxgiSurfaceRenderTarget(
+                &surface,
+                &D2D1_RENDER_TARGET_PROPERTIES {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: render_dpi,
+                    dpiY: render_dpi,
+                    ..Default::default()
+                },
+            )?;
+            Ok(Self {
+                swap,
+                _target: target,
+                text,
+            })
+        }
+    }
+
+    pub fn present(&self) -> Result<()> {
+        unsafe { self.swap.Present(1, DXGI_PRESENT(0)).ok() }
+    }
 }
 
 fn primary() -> Result<(IDXGIFactory2, IDXGIAdapter, IDXGIOutput1)> {
@@ -92,36 +161,13 @@ impl Renderer {
                 Count: 1,
                 Quality: 0,
             };
-            let swap = factory.CreateSwapChainForComposition(
-                &device,
-                &DXGI_SWAP_CHAIN_DESC1 {
-                    Width: width,
-                    Height: height,
-                    Format: format,
-                    SampleDesc: samples,
-                    BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                    BufferCount: 2,
-                    SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-                    AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
-                    ..Default::default()
-                },
-                None,
-            )?;
             let composition: IDCompositionDevice =
                 DCompositionCreateDevice(&device.cast::<IDXGIDevice>()?)?;
-            let target = composition.CreateTargetForHwnd(hwnd, true)?;
-            let visual = composition.CreateVisual()?;
-            visual.SetContent(&swap)?;
-            target.SetRoot(&visual)?;
-            composition.Commit()?;
-
-            let surface: IDXGISurface = swap.GetBuffer(0)?;
+            let render_dpi = dock.as_ref().map_or(dpi as f32, |d| d.scale * 96.);
+            let surface = Surface::new(hwnd, area, render_dpi, &factory, &device, &composition)?;
+            let back: ID3D11Texture2D = surface.swap.GetBuffer(0)?;
             let mut view = None;
-            device.CreateRenderTargetView(
-                &surface.cast::<ID3D11Texture2D>()?,
-                None,
-                Some(&mut view),
-            )?;
+            device.CreateRenderTargetView(&back, None, Some(&mut view))?;
             let mut texture = None;
             device.CreateTexture2D(
                 &D3D11_TEXTURE2D_DESC {
@@ -179,20 +225,7 @@ impl Renderer {
                 ..Default::default()
             }]));
 
-            let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let render_dpi = dock.as_ref().map_or(dpi as f32, |d| d.scale * 96.);
-            let text = d2d.CreateDxgiSurfaceRenderTarget(
-                &surface,
-                &D2D1_RENDER_TARGET_PROPERTIES {
-                    pixelFormat: D2D1_PIXEL_FORMAT {
-                        format,
-                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                    },
-                    dpiX: render_dpi,
-                    dpiY: render_dpi,
-                    ..Default::default()
-                },
-            )?;
+            let text = &surface.text;
             let white = text.CreateSolidColorBrush(
                 &D2D1_COLOR_F {
                     r: 1.,
@@ -215,7 +248,7 @@ impl Renderer {
                 )
             };
             if let Some(d) = &mut dock {
-                d.load_icons(&text);
+                d.load_icons(text);
             }
             Ok(Self {
                 dock,
@@ -225,16 +258,26 @@ impl Renderer {
                 background,
                 area,
                 frames: 0,
-                swap,
-                _target: target,
-                _composition: composition,
+                surface,
+                composition,
+                factory,
                 view: view.unwrap(),
-                text,
                 white,
                 title: font(13., DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
                 status: font(11.5, DWRITE_FONT_WEIGHT_NORMAL)?,
             })
         }
+    }
+
+    pub fn panel(&self, hwnd: HWND, area: Area, scale: f32) -> Result<Surface> {
+        Surface::new(
+            hwnd,
+            area,
+            scale * 96.,
+            &self.factory,
+            &self.device,
+            &self.composition,
+        )
     }
 
     pub fn wallpaper(&self) -> Result<()> {
@@ -306,7 +349,7 @@ impl Renderer {
                 w!("target/eco.png")
             })?;
         }
-        unsafe { self.swap.Present(1, DXGI_PRESENT(0)).ok() }
+        self.surface.present()
     }
 
     fn paint(&self, status: &str) -> Result<()> {
@@ -315,17 +358,17 @@ impl Renderer {
                 .OMSetRenderTargets(Some(&[Some(self.view.clone())]), None);
             self.context.Draw(3, 0);
             self.context.OMSetRenderTargets(None, None);
-            self.text.BeginDraw();
+            self.surface.text.BeginDraw();
             if let Some(dock) = &self.dock {
-                let result = dock.paint(&self.text, &self.white);
-                self.text.EndDraw(None, None)?;
+                let result = dock.paint(&self.surface.text, &self.white);
+                self.surface.text.EndDraw(None, None)?;
                 return result;
             }
             for (label, font, top) in [
                 ("glasshell", &self.title, 26.5),
                 (status, &self.status, 44.),
             ] {
-                self.text.DrawText(
+                self.surface.text.DrawText(
                     &label.encode_utf16().collect::<Vec<_>>(),
                     font,
                     &D2D_RECT_F {
@@ -339,7 +382,7 @@ impl Renderer {
                     DWRITE_MEASURING_MODE_NATURAL,
                 );
             }
-            self.text.EndDraw(None, None)
+            self.surface.text.EndDraw(None, None)
         }
     }
 
@@ -361,7 +404,7 @@ impl Renderer {
     // Opt-in readback of the small premultiplied surface before Present, never the desktop.
     fn snapshot(&self, file: windows::core::PCWSTR) -> Result<Vec<u8>> {
         unsafe {
-            let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
+            let back: ID3D11Texture2D = self.surface.swap.GetBuffer(0)?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             back.GetDesc(&mut desc);
             let staging = self.staging()?;

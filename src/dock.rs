@@ -48,7 +48,7 @@ pub struct Dock {
     pub area: Area,
 }
 
-fn fill(rt: &ID2D1RenderTarget, color: u32, a: f32) -> Result<ID2D1SolidColorBrush> {
+pub(crate) fn fill(rt: &ID2D1RenderTarget, color: u32, a: f32) -> Result<ID2D1SolidColorBrush> {
     let rgb = |s: u32| ((color >> s) & 255) as f32 / 255.;
     unsafe {
         rt.CreateSolidColorBrush(

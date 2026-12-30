@@ -45,14 +45,18 @@ pub fn restore() -> Result<()> {
     show_original()
 }
 
-pub fn recover_if_alone() -> Result<()> {
+pub fn watching() -> Result<bool> {
     unsafe {
         if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, STOP) {
             CloseHandle(event)?;
-            return Ok(());
+            return Ok(true);
         }
     }
-    show_original()
+    Ok(false)
+}
+
+pub fn recover_if_alone() -> Result<()> {
+    if watching()? { Ok(()) } else { show_original() }
 }
 
 pub fn spawn() -> Result<Child> {

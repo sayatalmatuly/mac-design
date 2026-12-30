@@ -100,6 +100,48 @@ unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
     BOOL(1)
 }
 
+pub fn from_window(hwnd: HWND) -> Result<Option<App>> {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == std::process::id() {
+            return Ok(None);
+        }
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return Ok(None);
+        };
+        let mut path = [0u16; 1024];
+        let mut len = path.len() as u32;
+        let result = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(path.as_mut_ptr()),
+            &mut len,
+        );
+        let mut id = [0u16; 256];
+        let mut n = id.len() as u32;
+        let packaged = GetApplicationUserModelId(handle, &mut n, Some(PWSTR(id.as_mut_ptr())))
+            == ERROR_SUCCESS
+            && n > 1;
+        CloseHandle(handle)?;
+        if result.is_err() {
+            return Ok(None);
+        }
+        let path = String::from_utf16_lossy(&path[..len as usize]);
+        let launch = if packaged {
+            format!(
+                "shell:AppsFolder\\{}",
+                String::from_utf16_lossy(&id[..n as usize - 1])
+            )
+        } else {
+            path.clone()
+        };
+        let mut app = App::new(path, launch, false);
+        app.windows.push(hwnd);
+        Ok(Some(app))
+    }
+}
+
 pub fn running() -> Result<Vec<App>> {
     let mut handles = Vec::<HWND>::new();
     let mut apps = Vec::<App>::new();
@@ -109,48 +151,15 @@ pub fn running() -> Result<Vec<App>> {
             LPARAM((&mut handles as *mut Vec<HWND>) as isize),
         )?;
         for hwnd in handles {
-            let mut pid = 0;
-            GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            if pid == std::process::id() {
+            let Some(app) = from_window(hwnd)? else {
                 continue;
-            }
-            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-                continue;
-            };
-            let mut path = [0u16; 1024];
-            let mut len = path.len() as u32;
-            let result = QueryFullProcessImageNameW(
-                handle,
-                PROCESS_NAME_WIN32,
-                PWSTR(path.as_mut_ptr()),
-                &mut len,
-            );
-            let mut id = [0u16; 256];
-            let mut n = id.len() as u32;
-            let packaged = GetApplicationUserModelId(handle, &mut n, Some(PWSTR(id.as_mut_ptr())))
-                == ERROR_SUCCESS
-                && n > 1;
-            CloseHandle(handle)?;
-            if result.is_err() {
-                continue;
-            }
-            let path = String::from_utf16_lossy(&path[..len as usize]);
-            let launch = if packaged {
-                format!(
-                    "shell:AppsFolder\\{}",
-                    String::from_utf16_lossy(&id[..n as usize - 1])
-                )
-            } else {
-                path.clone()
             };
             if let Some(entry) = apps
                 .iter_mut()
-                .find(|a| a.launch.eq_ignore_ascii_case(&launch))
+                .find(|a| a.launch.eq_ignore_ascii_case(&app.launch))
             {
                 entry.windows.push(hwnd);
             } else {
-                let mut app = App::new(path, launch, false);
-                app.windows.push(hwnd);
                 apps.push(app);
             }
         }
