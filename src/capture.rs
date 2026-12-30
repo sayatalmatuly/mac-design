@@ -1,0 +1,207 @@
+use crate::render::Renderer;
+use std::time::{Duration, Instant};
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::{
+            Direct3D11::*,
+            Dxgi::{Common::*, *},
+        },
+        UI::WindowsAndMessaging::*,
+    },
+    core::{Error, Interface, Result},
+};
+
+pub struct Capture {
+    source: IDXGIOutputDuplication,
+    staging: ID3D11Texture2D,
+    previous: Vec<u8>,
+    unchanged: u64,
+    last_change: Instant,
+    last_poll: Instant,
+    acquired: bool,
+}
+
+fn changed(previous: &mut Vec<u8>, bytes: &[u8], width: usize, pitch: usize) -> bool {
+    let stride = width * 4;
+    let length = bytes.len() / pitch * stride;
+    let mut different = previous.len() != length;
+    previous.resize(length, 0);
+    for (dst, row) in previous
+        .chunks_exact_mut(stride)
+        .zip(bytes.chunks_exact(pitch))
+    {
+        if dst != &row[..stride] {
+            dst.copy_from_slice(&row[..stride]);
+            different = true;
+        }
+    }
+    different
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        if self.acquired {
+            unsafe {
+                let _ = self.source.ReleaseFrame();
+            }
+        }
+        println!("Unchanged regions skipped: {}", self.unchanged);
+    }
+}
+
+impl Capture {
+    pub fn start(hwnd: HWND, renderer: &Renderer) -> Result<Self> {
+        unsafe {
+            SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
+                .map_err(|e| Error::new(e.code(), format!("SetWindowDisplayAffinity: {e}")))?;
+            let source = renderer
+                .output
+                .DuplicateOutput(&renderer.device)
+                .map_err(|e| Error::new(e.code(), format!("DuplicateOutput: {e}")))?;
+            if source.GetDesc().Rotation != DXGI_MODE_ROTATION_IDENTITY {
+                return Err(Error::new(E_NOTIMPL, "Rotated display"));
+            }
+            Ok(Self {
+                source,
+                staging: renderer.staging()?,
+                previous: Vec::new(),
+                unchanged: 0,
+                last_change: Instant::now(),
+                last_poll: Instant::now(),
+                acquired: false,
+            })
+        }
+    }
+
+    pub fn next(&mut self, renderer: &mut Renderer) -> Result<()> {
+        unsafe {
+            // Keep the frame while idle so DXGI can coalesce unrelated desktop damage.
+            let idle = self.last_change.elapsed() >= Duration::from_millis(400);
+            let wait = 250u128.saturating_sub(self.last_poll.elapsed().as_millis());
+            if idle && wait > 0 {
+                match MsgWaitForMultipleObjectsEx(
+                    None,
+                    wait as u32,
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                ) {
+                    WAIT_OBJECT_0 => return Ok(()),
+                    WAIT_FAILED => return Err(Error::from_thread()),
+                    _ => {}
+                }
+            }
+            self.last_poll = Instant::now();
+            if std::mem::take(&mut self.acquired) {
+                self.source.ReleaseFrame()?;
+            }
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut resource = None;
+            match self
+                .source
+                .AcquireNextFrame(if idle { 0 } else { 32 }, &mut info, &mut resource)
+            {
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(()),
+                result => result?,
+            }
+            self.acquired = true;
+            if self.copy(renderer, &info, resource.unwrap())? {
+                renderer.draw(true)?;
+                renderer.frames += 1;
+                self.last_change = Instant::now();
+            }
+            Ok(())
+        }
+    }
+
+    fn copy(
+        &mut self,
+        renderer: &Renderer,
+        info: &DXGI_OUTDUPL_FRAME_INFO,
+        frame: IDXGIResource,
+    ) -> Result<bool> {
+        let a = renderer.area;
+        let hits = |r: &RECT| a.overlaps(r.left, r.top, r.right, r.bottom);
+        if !self.previous.is_empty() && info.LastPresentTime == 0 {
+            return Ok(false);
+        }
+        // When metadata overruns the bounded scratch buffers, refresh just the capsule.
+        if !self.previous.is_empty()
+            && info.TotalMetadataBufferSize > 0
+            && info.TotalMetadataBufferSize <= 8192
+        {
+            let mut dirty = [RECT::default(); 512];
+            let mut moves = [DXGI_OUTDUPL_MOVE_RECT::default(); 342];
+            let (mut d, mut m) = (0, 0);
+            unsafe {
+                self.source.GetFrameDirtyRects(
+                    size_of_val(&dirty) as u32,
+                    dirty.as_mut_ptr(),
+                    &mut d,
+                )?;
+                self.source.GetFrameMoveRects(
+                    size_of_val(&moves) as u32,
+                    moves.as_mut_ptr(),
+                    &mut m,
+                )?;
+            }
+            if !dirty[..d as usize / size_of::<RECT>()].iter().any(hits)
+                && !moves[..m as usize / size_of::<DXGI_OUTDUPL_MOVE_RECT>()]
+                    .iter()
+                    .any(|r| hits(&r.DestinationRect))
+            {
+                return Ok(false);
+            }
+        }
+        let region = D3D11_BOX {
+            left: a.x as u32,
+            top: a.y as u32,
+            right: (a.x + a.w) as u32,
+            bottom: (a.y + a.h) as u32,
+            front: 0,
+            back: 1,
+        };
+        unsafe {
+            let context = &renderer.context;
+            context.CopySubresourceRegion(
+                &self.staging,
+                0,
+                0,
+                0,
+                0,
+                &frame.cast::<ID3D11Texture2D>()?,
+                0,
+                Some(&region),
+            );
+            // DWM can invalidate the excluded window on every Present without changing its backdrop.
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            context.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            let pitch = map.RowPitch as usize;
+            let bytes = std::slice::from_raw_parts(map.pData.cast::<u8>(), pitch * a.h as usize);
+            let update = changed(&mut self.previous, bytes, a.w as usize, pitch);
+            context.Unmap(&self.staging, 0);
+            if !update {
+                self.unchanged += 1;
+                return Ok(false);
+            }
+            context.CopyResource(&renderer.background, &self.staging);
+        }
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changed;
+    #[test]
+    fn repeated_dxgi_damage_is_not_a_visual_change() {
+        let mut last = Vec::new();
+        let mut data = [0; 24];
+        assert!(changed(&mut last, &data, 2, 12));
+        data[9] = 9; // row padding
+        assert!(!changed(&mut last, &data, 2, 12));
+        data[18] = 1;
+        assert!(changed(&mut last, &data, 2, 12));
+        assert!(!changed(&mut last, &data, 2, 12));
+    }
+}

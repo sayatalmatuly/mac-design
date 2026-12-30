@@ -1,0 +1,442 @@
+use crate::geometry::Area;
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::{
+            Direct2D::{Common::*, *},
+            Direct3D::*,
+            Direct3D11::*,
+            DirectComposition::*,
+            DirectWrite::*,
+            Dxgi::{Common::*, *},
+            Imaging::*,
+        },
+        System::Com::*,
+        UI::WindowsAndMessaging::SetWindowTextW,
+    },
+    core::{Error, HSTRING, Interface, Result, w},
+};
+
+pub struct Renderer {
+    pub device: ID3D11Device,
+    pub output: IDXGIOutput1,
+    pub context: ID3D11DeviceContext,
+    pub background: ID3D11Texture2D,
+    pub area: Area,
+    pub frames: u64,
+    swap: IDXGISwapChain1,
+    _target: IDCompositionTarget,
+    _composition: IDCompositionDevice,
+    view: ID3D11RenderTargetView,
+    text: ID2D1RenderTarget,
+    white: ID2D1SolidColorBrush,
+    title: IDWriteTextFormat,
+    status: IDWriteTextFormat,
+}
+
+fn primary() -> Result<(IDXGIFactory2, IDXGIAdapter, IDXGIOutput1)> {
+    unsafe {
+        let factory: IDXGIFactory2 = CreateDXGIFactory1()?;
+        for i in 0.. {
+            let adapter = factory.EnumAdapters(i)?;
+            let mut j = 0;
+            while let Ok(output) = adapter.EnumOutputs(j) {
+                let desc = output.GetDesc()?;
+                if desc.AttachedToDesktop.as_bool()
+                    && desc.DesktopCoordinates.left == 0
+                    && desc.DesktopCoordinates.top == 0
+                {
+                    return Ok((factory, adapter, output.cast()?));
+                }
+                j += 1;
+            }
+        }
+        unreachable!()
+    }
+}
+
+impl Renderer {
+    pub fn new(hwnd: HWND, area: Area, dpi: u32) -> Result<Self> {
+        unsafe {
+            let (factory, adapter, output) = primary()?;
+            let name = adapter.GetDesc()?.Description;
+            let bounds = output.GetDesc()?.DesktopCoordinates;
+            let display = format!(
+                "glasshell | {}x{} | {} | {} DPI",
+                bounds.right,
+                bounds.bottom,
+                String::from_utf16_lossy(&name).trim_end_matches('\0'),
+                dpi
+            );
+            SetWindowTextW(hwnd, &HSTRING::from(&display))?;
+            println!("{display}");
+            let (mut device, mut context) = (None, None);
+            D3D11CreateDevice(
+                &adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&[D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )?;
+            let device = device.unwrap();
+            let context = context.unwrap();
+            let (width, height) = (area.w as u32, area.h as u32);
+            let format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            let samples = DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            };
+            let swap = factory.CreateSwapChainForComposition(
+                &device,
+                &DXGI_SWAP_CHAIN_DESC1 {
+                    Width: width,
+                    Height: height,
+                    Format: format,
+                    SampleDesc: samples,
+                    BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                    BufferCount: 2,
+                    SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                    AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                    ..Default::default()
+                },
+                None,
+            )?;
+            let composition: IDCompositionDevice =
+                DCompositionCreateDevice(&device.cast::<IDXGIDevice>()?)?;
+            let target = composition.CreateTargetForHwnd(hwnd, true)?;
+            let visual = composition.CreateVisual()?;
+            visual.SetContent(&swap)?;
+            target.SetRoot(&visual)?;
+            composition.Commit()?;
+
+            let surface: IDXGISurface = swap.GetBuffer(0)?;
+            let mut view = None;
+            device.CreateRenderTargetView(
+                &surface.cast::<ID3D11Texture2D>()?,
+                None,
+                Some(&mut view),
+            )?;
+            let mut texture = None;
+            device.CreateTexture2D(
+                &D3D11_TEXTURE2D_DESC {
+                    Width: width,
+                    Height: height,
+                    Format: format,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    SampleDesc: samples,
+                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    ..Default::default()
+                },
+                None,
+                Some(&mut texture),
+            )?;
+            let background = texture.unwrap();
+            let (mut resource, mut sampler) = (None, None);
+            device.CreateShaderResourceView(&background, None, Some(&mut resource))?;
+            device.CreateSamplerState(
+                &D3D11_SAMPLER_DESC {
+                    Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                    AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                    AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                    AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                    ComparisonFunc: D3D11_COMPARISON_NEVER,
+                    MaxAnisotropy: 1,
+                    ..Default::default()
+                },
+                Some(&mut sampler),
+            )?;
+            let (mut vs, mut ps) = (None, None);
+            device.CreateVertexShader(
+                include_bytes!(concat!(env!("OUT_DIR"), "/vs")),
+                None,
+                Some(&mut vs),
+            )?;
+            device.CreatePixelShader(
+                include_bytes!(concat!(env!("OUT_DIR"), "/ps")),
+                None,
+                Some(&mut ps),
+            )?;
+            context.VSSetShader(vs.as_ref(), None);
+            context.PSSetShader(ps.as_ref(), None);
+            context.PSSetShaderResources(0, Some(&[resource]));
+            context.PSSetSamplers(0, Some(&[sampler]));
+            context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                Width: width as f32,
+                Height: height as f32,
+                MaxDepth: 1.,
+                ..Default::default()
+            }]));
+
+            let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let text = d2d.CreateDxgiSurfaceRenderTarget(
+                &surface,
+                &D2D1_RENDER_TARGET_PROPERTIES {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: dpi as f32,
+                    dpiY: dpi as f32,
+                    ..Default::default()
+                },
+            )?;
+            let white = text.CreateSolidColorBrush(
+                &D2D1_COLOR_F {
+                    r: 1.,
+                    g: 1.,
+                    b: 1.,
+                    a: 1.,
+                },
+                None,
+            )?;
+            let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let font = |size, weight| {
+                write.CreateTextFormat(
+                    w!("Segoe UI Variable"),
+                    None,
+                    weight,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size,
+                    w!("en-US"),
+                )
+            };
+            Ok(Self {
+                device,
+                output,
+                context,
+                background,
+                area,
+                frames: 0,
+                swap,
+                _target: target,
+                _composition: composition,
+                view: view.unwrap(),
+                text,
+                white,
+                title: font(13., DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+                status: font(11.5, DWRITE_FONT_WEIGHT_NORMAL)?,
+            })
+        }
+    }
+
+    pub fn wallpaper(&self) -> Result<()> {
+        // Windows maintains a transcoded copy, including when the original file is offline.
+        let root =
+            std::env::var_os("APPDATA").ok_or_else(|| Error::new(E_FAIL, "Missing APPDATA"))?;
+        let file =
+            std::path::PathBuf::from(root).join(r"Microsoft\Windows\Themes\TranscodedWallpaper");
+        unsafe {
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let decoder = wic.CreateDecoderFromFilename(
+                &HSTRING::from(file.as_os_str()),
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )?;
+            let frame = decoder.GetFrame(0)?;
+            let scaler = wic.CreateBitmapScaler()?;
+            let screen = self.output.GetDesc()?.DesktopCoordinates;
+            // shortcut: stretch layout on the primary display, add fit/fill for other wallpaper styles.
+            scaler.Initialize(
+                &frame,
+                screen.right as u32,
+                screen.bottom as u32,
+                WICBitmapInterpolationModeLinear,
+            )?;
+            let converter = wic.CreateFormatConverter()?;
+            converter.Initialize(
+                &scaler,
+                &GUID_WICPixelFormat32bppBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.,
+                WICBitmapPaletteTypeCustom,
+            )?;
+            let Area { x, y, w, h } = self.area;
+            let mut pixels = vec![0u8; (w * h * 4) as usize];
+            converter.CopyPixels(
+                &WICRect {
+                    X: x,
+                    Y: y,
+                    Width: w,
+                    Height: h,
+                },
+                (w * 4) as u32,
+                &mut pixels,
+            )?;
+            self.context.UpdateSubresource(
+                &self.background,
+                0,
+                None,
+                pixels.as_ptr().cast(),
+                (w * 4) as u32,
+                0,
+            );
+            self.draw(false)
+        }
+    }
+
+    pub fn draw(&self, live: bool) -> Result<()> {
+        self.paint(if live { "Live" } else { "Eco" })?;
+        if self.frames == 0 && std::env::args().nth(2).as_deref() == Some("--snapshot") {
+            self.snapshot(if live {
+                w!("target/live.png")
+            } else {
+                w!("target/eco.png")
+            })?;
+        }
+        unsafe { self.swap.Present(1, DXGI_PRESENT(0)).ok() }
+    }
+
+    fn paint(&self, status: &str) -> Result<()> {
+        unsafe {
+            self.context
+                .OMSetRenderTargets(Some(&[Some(self.view.clone())]), None);
+            self.context.Draw(3, 0);
+            self.context.OMSetRenderTargets(None, None);
+            self.text.BeginDraw();
+            for (label, font, top) in [
+                ("glasshell", &self.title, 26.5),
+                (status, &self.status, 44.),
+            ] {
+                self.text.DrawText(
+                    &label.encode_utf16().collect::<Vec<_>>(),
+                    font,
+                    &D2D_RECT_F {
+                        left: 69.,
+                        top,
+                        right: 148.,
+                        bottom: 70.,
+                    },
+                    &self.white,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+            self.text.EndDraw(None, None)
+        }
+    }
+
+    pub fn staging(&self) -> Result<ID3D11Texture2D> {
+        unsafe {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            self.background.GetDesc(&mut desc);
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.MiscFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            let mut staging = None;
+            self.device
+                .CreateTexture2D(&desc, None, Some(&mut staging))?;
+            Ok(staging.unwrap())
+        }
+    }
+
+    // Opt-in readback of the small premultiplied surface before Present, never the desktop.
+    fn snapshot(&self, file: windows::core::PCWSTR) -> Result<Vec<u8>> {
+        unsafe {
+            let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            back.GetDesc(&mut desc);
+            let staging = self.staging()?;
+            self.context.CopyResource(&staging, &back);
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            let stride = desc.Width * 4;
+            let mut pixels = Vec::with_capacity((stride * desc.Height) as usize);
+            for row in 0..desc.Height {
+                let start = map.pData.cast::<u8>().add((row * map.RowPitch) as usize);
+                pixels.extend_from_slice(std::slice::from_raw_parts(start, stride as usize));
+            }
+            self.context.Unmap(&staging, 0);
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                if let Some(alpha) = std::num::NonZeroU32::new(pixel[3] as u32) {
+                    for c in &mut pixel[..3] {
+                        *c = ((*c as u32 * 255 / alpha).min(255)) as u8;
+                    }
+                }
+            }
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let stream = wic.CreateStream()?;
+            stream.InitializeFromFilename(file, GENERIC_WRITE.0)?;
+            let encoder = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+            encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+            let mut frame = None;
+            encoder.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+            let frame = frame.unwrap();
+            frame.Initialize(None)?;
+            frame.SetSize(desc.Width, desc.Height)?;
+            let mut format = GUID_WICPixelFormat32bppBGRA;
+            frame.SetPixelFormat(&mut format)?;
+            if format != GUID_WICPixelFormat32bppBGRA {
+                return Err(Error::new(E_FAIL, "PNG requires BGRA"));
+            }
+            frame.WritePixels(desc.Height, stride, &pixels)?;
+            frame.Commit()?;
+            encoder.Commit()?;
+            Ok(pixels)
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires Windows desktop and D3D11"]
+fn rim_refracts_a_stripe_after_present() -> Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let hwnd = CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP,
+            w!("STATIC"),
+            w!("glasshell test"),
+            WS_POPUP,
+            0,
+            0,
+            164,
+            88,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        let r = Renderer::new(hwnd, Area::capsule(1920, 96), 96)?;
+        let mut bg = vec![0xff112635u32; 164 * 88];
+        r.context
+            .UpdateSubresource(&r.background, 0, None, bg.as_ptr().cast(), 656, 0);
+        r.draw(false)?;
+        for y in 0..88 {
+            for x in 0..164 {
+                if (18..25).contains(&y)
+                    || (102..118).contains(&(x + y / 2))
+                    || (58..63).contains(&y)
+                {
+                    bg[164 * y + x] = 0xffc6faff;
+                }
+            }
+        }
+        r.context
+            .UpdateSubresource(&r.background, 0, None, bg.as_ptr().cast(), 656, 0);
+        r.paint("Test")?;
+        let pixels = r.snapshot(w!("target/stripes.png"))?;
+        assert_eq!(pixels[3], 0, "transparent corner");
+        let blue = |y: usize| pixels[4 * (164 * y + 82)];
+        assert!(
+            blue(14) > blue(18) + 40,
+            "the bright stripe should bend into the rim"
+        );
+        drop(r);
+        DestroyWindow(hwnd)?;
+        CoUninitialize();
+    }
+    Ok(())
+}

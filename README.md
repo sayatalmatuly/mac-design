@@ -2,7 +2,7 @@
 
 Оболочка в стиле macOS для Windows 11: стеклянный док, строка меню, Пункт управления и поиск. Windows остаётся под ней без изменений.
 
-**Статус:** в разработке, готовой сборки пока нет.
+**Статус** — прототип одной капсулы на основном мониторе. Док и другие панели ещё не реализованы. Приложение не меняет панель задач.
 
 ## Планы
 
@@ -27,13 +27,30 @@ Rust, `windows-rs`, Direct3D 11, DirectComposition, Direct2D/DirectWrite, HLSL. 
 
 ## Сборка
 
-Нужны Windows 11 x64 и Rust stable с MSVC Build Tools. Команды заработают по мере готовности этапов.
+Нужны Windows 11 x64, Rust stable MSVC, Visual Studio Build Tools с C++ и Windows SDK с `fxc.exe`. Запускайте команды из корня репозитория.
 
 ```powershell
-cargo run --release                  # запуск
-cargo run --release -- --restore     # вернуть панель задач
-powershell -ExecutionPolicy Bypass -File scripts/measure.ps1   # замер памяти
+cargo build --release
+cargo test --release -- --include-ignored    # включая тест на реальном GPU
+.\target\release\glasshell.exe --capture     # захват рабочего стола
+.\target\release\glasshell.exe --eco         # только обои
 ```
+
+Левый клик по капсуле переключает режимы, правый закрывает приложение. В Live собственное окно исключено из захвата Windows. Для скриншотов и демонстрации экрана переключитесь на Eco. При отказе DXGI приложение показывает Eco. После 400 мс без изменений Live проверяет фон до четырёх раз в секунду. Первое изменение после простоя может отобразиться с задержкой до 250 мс.
+
+## Проверка этапа 0
+
+В обычном PowerShell на интерактивном рабочем столе закройте другие экземпляры glasshell. Каждый запуск `probe.ps1` запускает свой процесс, измеряет его и закрывает. `-Snapshot` сохраняет кадр капсулы в `target/eco.png` или `target/live.png`. В Live он может содержать фрагмент экрана под капсулой.
+
+```powershell
+.\scripts\measure.ps1 -SelfTest
+.\scripts\probe.ps1 -Mode baseline -Idle
+.\scripts\probe.ps1 -Mode eco -Samples 30 -Idle -Snapshot
+.\scripts\probe.ps1 -Mode capture -Samples 40 -Idle -Snapshot
+.\scripts\measure.ps1 -LimitMB 90 -Samples 60  # для уже запущенной капсулы
+```
+
+Пики считаются по секундным выборкам в десятичных МБ. ЦП измеряется относительно одного ядра. `-Idle` завершает проверку с ошибкой при нагрузке от 0,5%. Превышение лимита памяти, отсутствие счётчиков или подмена Live режимом Eco приводят к ошибке проверки. Скрипт использует английские имена счётчиков производительности.
 
 ---
 
