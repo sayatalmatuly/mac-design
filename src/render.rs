@@ -1,5 +1,5 @@
 use crate::geometry::Area;
-use crate::{controls::Controls, dock::Dock};
+use crate::{controls::Controls, dock::Dock, search::Search};
 use windows::{
     Win32::{
         Foundation::*,
@@ -27,15 +27,21 @@ pub struct Gpu {
     pub context: ID3D11DeviceContext,
 }
 
+pub enum Panel {
+    Controls(Controls),
+    Search(Search),
+}
+
 pub struct Renderer {
     pub dock: Option<Dock>,
-    pub controls: Option<Controls>,
+    pub popup: Option<Panel>,
     pub gpu: Gpu,
     pub background: ID3D11Texture2D,
     pub area: Area,
     pub frames: u64,
     snapshot_pending: std::cell::Cell<bool>,
     surface: Surface,
+    search_layer: Option<ID2D1BitmapRenderTarget>,
     ps: ID3D11PixelShader,
     resource: ID3D11ShaderResourceView,
     view: ID3D11RenderTargetView,
@@ -179,15 +185,28 @@ impl Renderer {
         }
     }
 
-    pub fn controls(&self, hwnd: HWND, area: Area, scale: f32, controls: Controls) -> Result<Self> {
-        Self::attach(
-            self.gpu.clone(),
-            hwnd,
-            area,
-            scale * 96.,
-            None,
-            Some(controls),
-        )
+    pub fn popup(&self, hwnd: HWND, area: Area, scale: f32, panel: Panel) -> Result<Self> {
+        let mut renderer =
+            Self::attach(self.gpu.clone(), hwnd, area, scale * 96., None, Some(panel))?;
+        if let Some(Panel::Search(search)) = &mut renderer.popup {
+            let layer = unsafe {
+                renderer.surface.text.CreateCompatibleRenderTarget(
+                    None,
+                    None,
+                    None,
+                    D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
+                )?
+            };
+            search.icons = self
+                .dock
+                .iter()
+                .flat_map(Dock::pinned)
+                .take(3)
+                .map(|app| crate::apps::icon(&app.path, &layer).ok())
+                .collect();
+            renderer.search_layer = Some(layer);
+        }
+        Ok(renderer)
     }
 
     fn attach(
@@ -196,7 +215,7 @@ impl Renderer {
         area: Area,
         render_dpi: f32,
         mut dock: Option<Dock>,
-        controls: Option<Controls>,
+        popup: Option<Panel>,
     ) -> Result<Self> {
         unsafe {
             let device = &gpu.device;
@@ -255,7 +274,9 @@ impl Renderer {
                 Some(&mut vs),
             )?;
             device.CreatePixelShader(
-                if controls.is_some() {
+                if matches!(popup, Some(Panel::Search(_))) {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/search"))
+                } else if popup.is_some() {
                     include_bytes!(concat!(env!("OUT_DIR"), "/controls"))
                 } else if dock.is_some() {
                     include_bytes!(concat!(env!("OUT_DIR"), "/dock"))
@@ -295,7 +316,7 @@ impl Renderer {
             }
             Ok(Self {
                 dock,
-                controls,
+                popup,
                 gpu,
                 ps: ps.unwrap(),
                 resource: resource.unwrap(),
@@ -306,6 +327,7 @@ impl Renderer {
                     std::env::args().any(|arg| arg == "--snapshot"),
                 ),
                 surface,
+                search_layer: None,
                 view: view.unwrap(),
                 white,
                 title: font(13., DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
@@ -385,9 +407,16 @@ impl Renderer {
 
     pub fn draw(&self, live: bool) -> Result<()> {
         self.paint(if live { "Live" } else { "Eco" })?;
-        if self.snapshot_pending.get() && self.controls.as_ref().is_none_or(|c| c.ready) {
+        if self.snapshot_pending.get()
+            && self.popup.as_ref().is_none_or(|p| match p {
+                Panel::Controls(c) => c.ready,
+                Panel::Search(s) => s.snapshot_ready(),
+            })
+        {
             self.snapshot_pending.set(false);
-            self.snapshot(if self.controls.is_some() {
+            self.snapshot(if matches!(self.popup, Some(Panel::Search(_))) {
+                w!("target/search.png")
+            } else if self.popup.is_some() {
                 w!("target/controls.png")
             } else if self.dock.is_some() {
                 w!("target/dock.png")
@@ -416,10 +445,30 @@ impl Renderer {
             context.PSSetShaderResources(0, Some(&[None]));
             context.PSSetShader(None, None);
             self.gpu.context.OMSetRenderTargets(None, None);
+            if let Some(Panel::Search(s)) = &self.popup {
+                let layer = self.search_layer.as_ref().unwrap();
+                // A change behind the glass does not invalidate the search text or icons.
+                if s.dirty.replace(false) {
+                    layer.BeginDraw();
+                    layer.Clear(None);
+                    let result = s.paint(layer, &self.white, &self.title, &self.status);
+                    layer.EndDraw(None, None)?;
+                    result?;
+                }
+                let bitmap = layer.GetBitmap()?;
+                self.surface.text.BeginDraw();
+                self.surface.text.DrawBitmap(
+                    &bitmap,
+                    None,
+                    1.,
+                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                    None,
+                );
+                return self.surface.text.EndDraw(None, None);
+            }
             self.surface.text.BeginDraw();
-            if let Some(panel) = &self.controls {
-                let result =
-                    panel.paint(&self.surface.text, &self.white, &self.title, &self.status);
+            if let Some(Panel::Controls(c)) = &self.popup {
+                let result = c.paint(&self.surface.text, &self.white, &self.title, &self.status);
                 self.surface.text.EndDraw(None, None)?;
                 return result;
             }

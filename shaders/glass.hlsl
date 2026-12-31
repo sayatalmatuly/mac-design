@@ -53,6 +53,40 @@ float4 dock(Vertex v) : SV_TARGET {
     return float4(saturate(c)*mask,mask+shadow*(1-mask));
 }
 
+float4 panelGlass(Vertex v, float2 extent, float2 center, float2 halfSize, float radius, float tint, float spread) {
+    float2 p = v.uv * extent;
+    float2 local = p-center;
+    float2 q = abs(local)-halfSize+radius;
+    float d = radius-length(max(q,0))-min(0,max(q.x,q.y));
+    uint w,h;
+    backdrop.GetDimensions(w,h);
+    float aa = extent.y/h;
+    float mask = smoothstep(-aa*.5,aa*.5,d);
+    float shadow = .39*smoothstep(-10,1,d);
+    if (mask==0) return float4(0,0,0,shadow);
+    float2 n = sign(local)*max(q,0)/max(0.01,length(max(q,0)));
+    float rim = saturate(1-d/min(10,radius*.67));
+    float2 uv = v.uv + (local*float2(.06,.18)*(1-rim)-15*n*rim*rim)/extent;
+    float2 split = n*rim*.92/extent;
+    float3 c = float3(backdrop.SampleLevel(linearClamp,uv+split,0).r,
+                      backdrop.SampleLevel(linearClamp,uv,0).g,
+                      backdrop.SampleLevel(linearClamp,uv-split,0).b);
+    float3 blur=0;
+    [unroll] for(int i=0;i<16;++i) {
+        float a=i*2.399963;
+        blur+=backdrop.SampleLevel(linearClamp,uv+float2(cos(a),sin(a))*sqrt(i+.5)*spread/extent,0).rgb;
+    }
+    c=lerp(c,blur/16,.94-.65*rim);
+    c=lerp(c,float3(.04,.115,.16),tint);
+    float sheen=abs(dot(n,float2(.48,.877)));
+    c+=(.1+.57*pow(sheen,5))*exp(-max(0,d)*1.8)+.09*rim-.19*rim*(1-rim);
+    return float4(saturate(c)*mask,mask+shadow*(1-mask));
+}
+
+float4 search(Vertex v) : SV_TARGET {
+    return panelGlass(v, float2(668,510), float2(334,255), float2(322,243), 34, .75, 3.4);
+}
+
 float4 controls(Vertex v) : SV_TARGET {
     const float2 extent = float2(316,508);
     float2 p = v.uv * extent;
@@ -77,32 +111,7 @@ float4 controls(Vertex v) : SV_TARGET {
         halfSize = float2(80,12);
         radius = 12;
     }
-    float2 local = p-center;
-    float2 q = abs(local)-halfSize+radius;
-    float d = radius-length(max(q,0))-min(0,max(q.x,q.y));
-    uint w,h;
-    backdrop.GetDimensions(w,h);
-    float aa = extent.y/h;
-    float mask = smoothstep(-aa*.5,aa*.5,d);
-    float shadow = .39*smoothstep(-10,1,d);
-    if (mask==0) return float4(0,0,0,shadow);
-    float2 n = sign(local)*max(q,0)/max(0.01,length(max(q,0)));
-    float rim = saturate(1-d/min(10,radius*.67));
-    float2 uv = v.uv + (local*float2(.06,.18)*(1-rim)-15*n*rim*rim)/extent;
-    float2 split = n*rim*.92/extent;
-    float3 c = float3(backdrop.SampleLevel(linearClamp,uv+split,0).r,
-                      backdrop.SampleLevel(linearClamp,uv,0).g,
-                      backdrop.SampleLevel(linearClamp,uv-split,0).b);
-    float3 blur=0;
-    [unroll] for(int i=0;i<16;++i) {
-        float a=i*2.399963;
-        blur+=backdrop.SampleLevel(linearClamp,uv+float2(cos(a),sin(a))*sqrt(i+.5)*1.65/extent,0).rgb;
-    }
-    c=lerp(c,blur/16,.94-.65*rim);
-    c=lerp(c,float3(.04,.115,.16),.49);
-    float sheen=abs(dot(n,float2(.48,.877)));
-    c+=(.1+.57*pow(sheen,5))*exp(-max(0,d)*1.8)+.09*rim-.19*rim*(1-rim);
-    return float4(saturate(c)*mask,mask+shadow*(1-mask));
+    return panelGlass(v, extent, center, halfSize, radius, .49, 1.65);
 }
 
 float4 ps(Vertex v) : SV_TARGET {

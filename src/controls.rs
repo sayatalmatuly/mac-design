@@ -143,7 +143,7 @@ impl Controls {
                 drag: None,
                 ready: false,
             };
-            renderer.controls(hwnd, a, scale, controls)
+            renderer.popup(hwnd, a, scale, crate::render::Panel::Controls(controls))
         }
     }
 

@@ -5,6 +5,9 @@ edition = "2024"
 
 [dependencies]
 windows = { version = "0.62.2", features = [
+    "ApplicationModel_DataTransfer",
+    "Storage_Search",
+    "Storage_Streams",
     "Devices_Radios",
     "Media_Control",
     "Win32_Devices_Display",

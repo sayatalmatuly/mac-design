@@ -520,12 +520,15 @@ impl MenuBar {
             Bluetooth => return apps::open("ms-settings:bluetooth"),
             Sound => return apps::open("ms-settings:sound"),
             Mixer => return apps::open("ms-settings:apps-volume"),
-            Search => return apps::open("search-ms:"),
-            Settings => {
+            Search | Settings => {
                 return unsafe {
                     PostMessageW(
                         Some(self.hwnd),
-                        crate::controls::TOGGLE,
+                        if item == Search {
+                            crate::search::TOGGLE
+                        } else {
+                            crate::controls::TOGGLE
+                        },
                         WPARAM(0),
                         LPARAM(0),
                     )

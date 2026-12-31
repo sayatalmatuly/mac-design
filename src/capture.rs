@@ -1,4 +1,4 @@
-use crate::render::Renderer;
+use crate::render::{Panel, Renderer};
 use std::time::{Duration, Instant};
 use windows::{
     Win32::{
@@ -97,7 +97,10 @@ impl Capture {
     ) -> Result<()> {
         unsafe {
             // Keep the frame while idle so DXGI can coalesce unrelated desktop damage.
-            let idle = self.last_change.elapsed() >= Duration::from_millis(400);
+            // Background animation alone should not keep an idle search panel at full rate.
+            let threshold = Duration::from_millis(400);
+            let idle = self.last_change.elapsed() >= threshold
+                || matches!(panel.as_ref().and_then(|p|p.popup.as_ref()),Some(Panel::Search(s)) if s.last_input.elapsed() >= threshold);
             let interval: u128 = if renderer.dock.is_some() { 500 } else { 250 };
             let wait = interval.saturating_sub(self.last_poll.elapsed().as_millis());
             if idle && wait > 0 {

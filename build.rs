@@ -18,6 +18,7 @@ fn main() {
         ("ps", "ps_5_0"),
         ("dock", "ps_5_0"),
         ("controls", "ps_5_0"),
+        ("search", "ps_5_0"),
     ] {
         let status = Command::new(&fxc)
             .args(["/nologo", "/WX", "/O3", "/T", profile, "/E", entry, "/Fo"])

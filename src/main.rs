@@ -7,11 +7,12 @@ mod dock;
 mod geometry;
 mod menubar;
 mod render;
+mod search;
 mod taskbar;
 
 use capture::Capture;
 use geometry::Area;
-use render::Renderer;
+use render::{Panel, Renderer};
 use windows::{
     Win32::{
         Foundation::*,
@@ -81,6 +82,7 @@ fn session(
     watch: &mut Option<std::process::Child>,
     bar: &mut Option<menubar::AppBar>,
     popup: HWND,
+    hotkey: bool,
 ) -> Result<bool> {
     unsafe {
         let dpi = GetDpiForWindow(hwnd);
@@ -226,11 +228,36 @@ fn session(
                 {
                     rescan = true
                 }
-                controls::TOGGLE if !full && let Some(menu) = &menu => {
-                    if panel.take().is_none() {
-                        match controls::Controls::open(popup, menu.hwnd, &renderer) {
+                controls::TOGGLE | search::TOGGLE | WM_HOTKEY
+                    if !full && let Some(menu) = &menu =>
+                {
+                    if msg.message == WM_HOTKEY
+                        && (!hotkey || msg.wParam.0 != search::HOTKEY as usize || msg.hwnd != hwnd)
+                    {
+                        continue;
+                    }
+                    let search = msg.message != controls::TOGGLE;
+                    let same = panel
+                        .as_ref()
+                        .is_some_and(|p| matches!(p.popup, Some(Panel::Search(_))) == search);
+                    drop(panel.take());
+                    if !same {
+                        // Hiding the previous popup can enqueue a focus-loss close for this shared HWND.
+                        let _ = PeekMessageW(
+                            &mut msg,
+                            Some(popup),
+                            controls::CLOSE,
+                            controls::CLOSE,
+                            PM_REMOVE,
+                        );
+                        let opened = if search {
+                            search::Search::open(popup, &renderer, hotkey)
+                        } else {
+                            controls::Controls::open(popup, menu.hwnd, &renderer)
+                        };
+                        match opened {
                             Ok(p) => panel = Some(p),
-                            Err(e) => eprintln!("Cannot open controls: {e}"),
+                            Err(e) => eprintln!("Cannot open panel: {e}"),
                         }
                     }
                     refresh = true;
@@ -242,9 +269,13 @@ fn session(
                 }
                 _ if msg.hwnd == popup && !popup.is_invalid() => {
                     if let Some(p) = &mut panel
-                        && let Some(c) = &mut p.controls
+                        && let Some(c) = &mut p.popup
                     {
-                        match c.message(&msg) {
+                        let update = match c {
+                            Panel::Controls(c) => c.message(&msg),
+                            Panel::Search(s) => s.message(&msg),
+                        };
+                        match update {
                             Ok(true) if !*live || p.frames > 0 => p.draw(*live)?,
                             Err(e) => eprintln!("Control: {e}"),
                             _ => {}
@@ -349,7 +380,12 @@ fn session(
             }
         }
         if let Some(p) = &panel {
-            println!("Controls live frames: {}", p.frames);
+            let name = if matches!(p.popup, Some(Panel::Search(_))) {
+                "Search"
+            } else {
+                "Controls"
+            };
+            println!("{name} live frames: {}", p.frames);
         }
         println!("Live frames: {}", renderer.frames);
         Ok(false)
@@ -432,10 +468,25 @@ fn run() -> Result<()> {
         } else {
             HWND::default()
         };
-        if bar.is_some() && std::env::args().any(|s| s == "--controls") {
-            PostMessageW(Some(hwnd), controls::TOGGLE, WPARAM(0), LPARAM(0))?;
+        let hotkey = bar.is_some() && search::register(hwnd);
+        if bar.is_some() {
+            println!(
+                "Alt+Space: {}",
+                if hotkey { "registered" } else { "unavailable" }
+            );
+            if std::env::args().any(|s| s == "--search") {
+                PostMessageW(Some(hwnd), search::TOGGLE, WPARAM(0), LPARAM(0))?;
+            } else if std::env::args().any(|s| s == "--controls") {
+                PostMessageW(Some(hwnd), controls::TOGGLE, WPARAM(0), LPARAM(0))?;
+            }
         }
-        while session(hwnd, &mut live, &mode, &mut watch, &mut bar, popup)? {}
+        while session(hwnd, &mut live, &mode, &mut watch, &mut bar, popup, hotkey)? {}
+        if hotkey {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(
+                Some(hwnd),
+                search::HOTKEY,
+            );
+        }
         if !popup.is_invalid() {
             DestroyWindow(popup)?;
         }

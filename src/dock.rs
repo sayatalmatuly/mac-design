@@ -159,6 +159,10 @@ impl Dock {
         Ok(dirty)
     }
 
+    pub fn pinned(&self) -> impl Iterator<Item = &App> {
+        self.apps.iter().filter(|app| app.pinned)
+    }
+
     pub fn load_icons(&mut self, rt: &ID2D1RenderTarget) {
         for app in self.apps.iter_mut().take(64) {
             app.bitmap = apps::icon(&app.path, rt).ok();
