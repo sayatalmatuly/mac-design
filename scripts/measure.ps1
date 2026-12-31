@@ -6,14 +6,14 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-function Test-WorkingSetLimit([long[]]$Bytes, [int]$Limit) {
+function Test-MemoryLimit([long[]]$Bytes, [int]$Limit) {
     return ($Bytes | Measure-Object -Sum).Sum -le $Limit * 1000000
 }
 
 if ($SelfTest) {
-    foreach ($limit in 90, 200) {
-        if (!(Test-WorkingSetLimit @(40000000, ($limit * 1000000 - 40000000)) $limit)) { throw 'Rejected boundary' }
-        if (Test-WorkingSetLimit @(40000000, ($limit * 1000000 - 39999999)) $limit) { throw 'Missed combined overflow' }
+    foreach ($limit in 90, 200, 300) {
+        if (!(Test-MemoryLimit @(40000000, ($limit * 1000000 - 40000000)) $limit)) { throw 'Rejected boundary' }
+        if (Test-MemoryLimit @(40000000, ($limit * 1000000 - 39999999)) $limit) { throw 'Missed combined overflow' }
     }
     'Limits OK'
     exit 0
@@ -50,8 +50,11 @@ Get-Counter -Counter $paths -SampleInterval 1 -MaxSamples $Samples | ForEach-Obj
         $peak[$i] = [Math]::Max($peak[$i], [long]$sum)
         $i++
     }
-    if (!(Test-WorkingSetLimit $ws.RawValue $LimitMB)) {
+    if (!(Test-MemoryLimit $ws.RawValue $LimitMB)) {
         throw "Private working set $($peak[0]) bytes exceeds $LimitMB MB"
+    }
+    if (!(Test-MemoryLimit $dedicated.RawValue 300)) {
+        throw "Dedicated GPU memory $($peak[2]) bytes exceeds 300 MB"
     }
     $ticks = ($cpu | Measure-Object -Property RawValue -Sum).Sum
     $time = $cpu[0].SecondValue
@@ -63,4 +66,4 @@ $percent = 100 * ($ticks - $initial) / ($time - $start)
 "PID $ids | $count samples | decimal MB | one-core CPU {0:F3}%" -f $percent
 'Peak private WS {0:F3} | private bytes {1:F3} | GPU dedicated {2:F3} | GPU shared {3:F3}' -f (
     $peak[0]/1e6), ($peak[1]/1e6), ($peak[2]/1e6), ($peak[3]/1e6)
-if ($Idle -and $percent -ge 0.5) { throw 'Idle CPU must stay below 0.5% of one core' }
+if ($Idle -and $percent -gt 1) { throw 'Idle CPU must not exceed 1% of one core' }

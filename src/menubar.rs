@@ -384,7 +384,9 @@ impl MenuBar {
         unsafe {
             let fg = GetForegroundWindow();
             let mut dirty = false;
-            if !fg.is_invalid() && fg != self.hwnd && fg != self.target {
+            let mut pid = 0;
+            GetWindowThreadProcessId(fg, Some(&mut pid));
+            if !fg.is_invalid() && pid != std::process::id() && fg != self.target {
                 self.target = fg;
                 self.app = apps::from_window(fg)?;
                 let name = if fg == GetShellWindow() {
@@ -519,7 +521,16 @@ impl MenuBar {
             Sound => return apps::open("ms-settings:sound"),
             Mixer => return apps::open("ms-settings:apps-volume"),
             Search => return apps::open("search-ms:"),
-            Settings => return apps::open("ms-settings:"),
+            Settings => {
+                return unsafe {
+                    PostMessageW(
+                        Some(self.hwnd),
+                        crate::controls::TOGGLE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                };
+            }
             Clock => return apps::open("ms-settings:dateandtime"),
             _ => {}
         }

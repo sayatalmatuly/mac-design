@@ -14,12 +14,26 @@ use windows::{
 
 pub struct Capture {
     source: IDXGIOutputDuplication,
-    staging: ID3D11Texture2D,
-    previous: Vec<u8>,
+    main: Region,
+    panel: Option<Region>,
     unchanged: u64,
     last_change: Instant,
     last_poll: Instant,
     acquired: bool,
+}
+
+struct Region {
+    staging: ID3D11Texture2D,
+    previous: Vec<u8>,
+}
+
+impl Region {
+    fn new(renderer: &Renderer) -> Result<Self> {
+        Ok(Self {
+            staging: renderer.staging()?,
+            previous: Vec::new(),
+        })
+    }
 }
 
 fn changed(previous: &mut Vec<u8>, bytes: &[u8], width: usize, pitch: usize) -> bool {
@@ -51,21 +65,22 @@ impl Drop for Capture {
 }
 
 impl Capture {
-    pub fn start(hwnd: HWND, renderer: &Renderer) -> Result<Self> {
+    pub fn start(hwnd: HWND, renderer: &Renderer, panel: Option<&Renderer>) -> Result<Self> {
         unsafe {
             SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
                 .map_err(|e| Error::new(e.code(), format!("SetWindowDisplayAffinity: {e}")))?;
             let source = renderer
+                .gpu
                 .output
-                .DuplicateOutput(&renderer.device)
+                .DuplicateOutput(&renderer.gpu.device)
                 .map_err(|e| Error::new(e.code(), format!("DuplicateOutput: {e}")))?;
             if source.GetDesc().Rotation != DXGI_MODE_ROTATION_IDENTITY {
                 return Err(Error::new(E_NOTIMPL, "Rotated display"));
             }
             Ok(Self {
                 source,
-                staging: renderer.staging()?,
-                previous: Vec::new(),
+                main: Region::new(renderer)?,
+                panel: panel.map(Region::new).transpose()?,
                 unchanged: 0,
                 last_change: Instant::now(),
                 last_poll: Instant::now(),
@@ -74,7 +89,12 @@ impl Capture {
         }
     }
 
-    pub fn next(&mut self, renderer: &mut Renderer) -> Result<()> {
+    pub fn next(
+        &mut self,
+        renderer: &mut Renderer,
+        hidden: bool,
+        panel: Option<&mut Renderer>,
+    ) -> Result<()> {
         unsafe {
             // Keep the frame while idle so DXGI can coalesce unrelated desktop damage.
             let idle = self.last_change.elapsed() >= Duration::from_millis(400);
@@ -106,35 +126,12 @@ impl Capture {
                 result => result?,
             }
             self.acquired = true;
-            if self.copy(renderer, &info, resource.unwrap())? {
-                renderer.draw(true)?;
-                renderer.frames += 1;
-                self.last_change = Instant::now();
-            }
-            Ok(())
-        }
-    }
-
-    fn copy(
-        &mut self,
-        renderer: &Renderer,
-        info: &DXGI_OUTDUPL_FRAME_INFO,
-        frame: IDXGIResource,
-    ) -> Result<bool> {
-        let a = renderer.area;
-        let hits = |r: &RECT| a.overlaps(r.left, r.top, r.right, r.bottom);
-        if !self.previous.is_empty() && info.LastPresentTime == 0 {
-            return Ok(false);
-        }
-        // When metadata overruns the bounded scratch buffers, refresh just the capsule.
-        if !self.previous.is_empty()
-            && info.TotalMetadataBufferSize > 0
-            && info.TotalMetadataBufferSize <= 8192
-        {
+            let frame = resource.unwrap();
             let mut dirty = [RECT::default(); 512];
             let mut moves = [DXGI_OUTDUPL_MOVE_RECT::default(); 342];
             let (mut d, mut m) = (0, 0);
-            unsafe {
+            let bounded = (1..=8192).contains(&info.TotalMetadataBufferSize);
+            if bounded && info.LastPresentTime != 0 {
                 self.source.GetFrameDirtyRects(
                     size_of_val(&dirty) as u32,
                     dirty.as_mut_ptr(),
@@ -146,14 +143,47 @@ impl Capture {
                     &mut m,
                 )?;
             }
-            if !dirty[..d as usize / size_of::<RECT>()].iter().any(hits)
-                && !moves[..m as usize / size_of::<DXGI_OUTDUPL_MOVE_RECT>()]
-                    .iter()
-                    .any(|r| hits(&r.DestinationRect))
-            {
-                return Ok(false);
+
+            let dirty = &dirty[..d as usize / size_of::<RECT>()];
+            let moves = &moves[..m as usize / size_of::<DXGI_OUTDUPL_MOVE_RECT>()];
+            // Queue both GPU copies before the first readback so they share a driver wait.
+            let mut regions = [
+                (!hidden).then_some((&mut self.main, renderer)),
+                self.panel.as_mut().zip(panel),
+            ];
+            for slot in &mut regions {
+                let Some((region, target)) = slot else {
+                    continue;
+                };
+                let a = target.area;
+                let hits = |r: &RECT| a.overlaps(r.left, r.top, r.right, r.bottom);
+                let damaged = info.LastPresentTime != 0
+                    && (!bounded
+                        || dirty.iter().any(hits)
+                        || moves.iter().any(|r| hits(&r.DestinationRect)));
+                if damaged || region.previous.is_empty() {
+                    region.queue(target, &frame)?;
+                } else {
+                    *slot = None;
+                }
             }
+            for (region, target) in regions.into_iter().flatten() {
+                if region.update(target)? {
+                    target.draw(true)?;
+                    target.frames += 1;
+                    self.last_change = Instant::now();
+                } else {
+                    self.unchanged += 1;
+                }
+            }
+            Ok(())
         }
+    }
+}
+
+impl Region {
+    fn queue(&self, renderer: &Renderer, frame: &IDXGIResource) -> Result<()> {
+        let a = renderer.area;
         let region = D3D11_BOX {
             left: a.x as u32,
             top: a.y as u32,
@@ -163,7 +193,7 @@ impl Capture {
             back: 1,
         };
         unsafe {
-            let context = &renderer.context;
+            let context = &renderer.gpu.context;
             context.CopySubresourceRegion(
                 &self.staging,
                 0,
@@ -174,6 +204,14 @@ impl Capture {
                 0,
                 Some(&region),
             );
+        }
+        Ok(())
+    }
+
+    fn update(&mut self, renderer: &Renderer) -> Result<bool> {
+        let a = renderer.area;
+        unsafe {
+            let context = &renderer.gpu.context;
             // DWM can invalidate the excluded window on every Present without changing its backdrop.
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
             // Yield to the driver instead of spinning on a GPU copy.
@@ -196,7 +234,6 @@ impl Capture {
             let update = changed(&mut self.previous, bytes, a.w as usize, pitch);
             context.Unmap(&self.staging, 0);
             if !update {
-                self.unchanged += 1;
                 return Ok(false);
             }
             context.CopyResource(&renderer.background, &self.staging);

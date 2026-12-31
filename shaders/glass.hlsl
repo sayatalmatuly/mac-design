@@ -53,6 +53,58 @@ float4 dock(Vertex v) : SV_TARGET {
     return float4(saturate(c)*mask,mask+shadow*(1-mask));
 }
 
+float4 controls(Vertex v) : SV_TARGET {
+    const float2 extent = float2(316,508);
+    float2 p = v.uv * extent;
+    float2 center, halfSize;
+    float radius;
+    if (p.y < 158) {
+        bool media = p.x >= 158;
+        center = media ? float2(234,82) : float2(82, p.y < 82 ? 44 : 120);
+        halfSize = float2(70,media ? 70 : 32);
+        radius = media ? 31 : 32;
+    } else if (p.y < 310) {
+        bool focus = p.y >= 234 && p.x >= 158;
+        center = float2(focus ? 234 : 44+76*clamp(floor((p.x-6)/76),0,3),p.y < 234 ? 196 : 272);
+        halfSize = float2(focus ? 70 : 32,32);
+        radius = 32;
+    } else if (p.y < 466) {
+        center = float2(158,p.y < 386 ? 348 : 424);
+        halfSize = float2(146,32);
+        radius = 21;
+    } else {
+        center = float2(158,484);
+        halfSize = float2(80,12);
+        radius = 12;
+    }
+    float2 local = p-center;
+    float2 q = abs(local)-halfSize+radius;
+    float d = radius-length(max(q,0))-min(0,max(q.x,q.y));
+    uint w,h;
+    backdrop.GetDimensions(w,h);
+    float aa = extent.y/h;
+    float mask = smoothstep(-aa*.5,aa*.5,d);
+    float shadow = .39*smoothstep(-10,1,d);
+    if (mask==0) return float4(0,0,0,shadow);
+    float2 n = sign(local)*max(q,0)/max(0.01,length(max(q,0)));
+    float rim = saturate(1-d/min(10,radius*.67));
+    float2 uv = v.uv + (local*float2(.06,.18)*(1-rim)-15*n*rim*rim)/extent;
+    float2 split = n*rim*.92/extent;
+    float3 c = float3(backdrop.SampleLevel(linearClamp,uv+split,0).r,
+                      backdrop.SampleLevel(linearClamp,uv,0).g,
+                      backdrop.SampleLevel(linearClamp,uv-split,0).b);
+    float3 blur=0;
+    [unroll] for(int i=0;i<16;++i) {
+        float a=i*2.399963;
+        blur+=backdrop.SampleLevel(linearClamp,uv+float2(cos(a),sin(a))*sqrt(i+.5)*1.65/extent,0).rgb;
+    }
+    c=lerp(c,blur/16,.94-.65*rim);
+    c=lerp(c,float3(.04,.115,.16),.49);
+    float sheen=abs(dot(n,float2(.48,.877)));
+    c+=(.1+.57*pow(sheen,5))*exp(-max(0,d)*1.8)+.09*rim-.19*rim*(1-rim);
+    return float4(saturate(c)*mask,mask+shadow*(1-mask));
+}
+
 float4 ps(Vertex v) : SV_TARGET {
     float2 p = (v.uv - 0.5) * size;
     float2 n = spine(p);

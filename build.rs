@@ -13,7 +13,12 @@ fn main() {
         .filter(|path| path.is_file())
         .max()
         .unwrap_or_else(|| "fxc.exe".into());
-    for (entry, profile) in [("vs", "vs_5_0"), ("ps", "ps_5_0"), ("dock", "ps_5_0")] {
+    for (entry, profile) in [
+        ("vs", "vs_5_0"),
+        ("ps", "ps_5_0"),
+        ("dock", "ps_5_0"),
+        ("controls", "ps_5_0"),
+    ] {
         let status = Command::new(&fxc)
             .args(["/nologo", "/WX", "/O3", "/T", profile, "/E", entry, "/Fo"])
             .arg(out.join(entry))

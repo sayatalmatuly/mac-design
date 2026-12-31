@@ -66,7 +66,39 @@ fn restore_releases_the_work_area_with_a_popup_open() -> Result<()> {
         GetWindowRect(bar, &mut rect)?;
         assert!(rect.bottom > before.top);
         assert_eq!(work_area()?.top, rect.bottom);
-        let center = (rect.bottom - rect.top) / 2;
+        let height = rect.bottom - rect.top;
+        let center = height / 2;
+        let x = rect.right - rect.left - 161 * height / 32;
+        let toggle = || {
+            PostMessageW(
+                Some(bar),
+                WM_LBUTTONUP,
+                WPARAM(0),
+                LPARAM(((center << 16) | x) as isize),
+            )
+        };
+        for i in 0..12 {
+            toggle()?;
+            let panel = wait_for(w!("glasshell.Controls"));
+            let mut bounds = RECT::default();
+            GetWindowRect(panel, &mut bounds)?;
+            assert_eq!(bounds.right - bounds.left, (316 * height + 16) / 32);
+            assert_eq!(bounds.bottom - bounds.top, (508 * height + 16) / 32);
+            sleep(Duration::from_millis(300));
+            assert!(owned(panel));
+            if i % 2 == 0 {
+                PostMessageW(Some(panel), WM_KEYDOWN, WPARAM(0x1b), LPARAM(0))?;
+            } else {
+                toggle()?;
+            }
+            for _ in 0..100 {
+                if !owned(panel) {
+                    break;
+                }
+                sleep(Duration::from_millis(50));
+            }
+            assert!(!owned(panel), "Controls still visible after cycle {i}");
+        }
         PostMessageW(
             Some(bar),
             WM_LBUTTONUP,

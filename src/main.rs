@@ -2,6 +2,7 @@
 
 mod apps;
 mod capture;
+mod controls;
 mod dock;
 mod geometry;
 mod menubar;
@@ -79,6 +80,7 @@ fn session(
     mode: &str,
     watch: &mut Option<std::process::Child>,
     bar: &mut Option<menubar::AppBar>,
+    popup: HWND,
 ) -> Result<bool> {
     unsafe {
         let dpi = GetDpiForWindow(hwnd);
@@ -104,6 +106,10 @@ fn session(
             SWP_NOACTIVATE,
         )?;
         let mut renderer = Renderer::new(hwnd, area, dpi, dock)?;
+        if mode == "--baseline" {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            println!("Baseline");
+        }
         if let Some(d) = &mut renderer.dock {
             d.clip(hwnd);
             if watch.is_none() {
@@ -117,6 +123,7 @@ fn session(
             None
         };
         let shell_message = RegisterWindowMessageW(w!("SHELLHOOK"));
+        let mut panel: Option<Renderer> = None;
         let mut rescan = false;
         let mut ticks = 0u32;
         let mut tucked = false;
@@ -129,7 +136,16 @@ fn session(
             if refresh {
                 drop(capture.take());
                 full = fullscreen();
+                if full {
+                    panel = None;
+                }
                 hidden = full || tucked;
+                if panel.is_some()
+                    && *live
+                    && SetWindowDisplayAffinity(popup, WDA_EXCLUDEFROMCAPTURE).is_err()
+                {
+                    *live = false;
+                }
                 if let Some(menu) = &mut menu {
                     if *live && menu.affinity(true).is_err() {
                         *live = false;
@@ -139,9 +155,10 @@ fn session(
                 if hidden {
                     let _ = ShowWindow(hwnd, SW_HIDE);
                     println!("Paused");
-                } else if mode != "--baseline" {
+                }
+                if (!hidden || panel.is_some()) && mode != "--baseline" {
                     if *live {
-                        match Capture::start(hwnd, &renderer) {
+                        match Capture::start(hwnd, &renderer, panel.as_ref()) {
                             Ok(source) => {
                                 capture = Some(source);
                                 println!("Capture");
@@ -153,11 +170,23 @@ fn session(
                         }
                     }
                     if capture.is_none() {
-                        renderer.wallpaper()?;
+                        if !hidden {
+                            renderer.wallpaper()?;
+                        }
+                        if let Some(p) = &panel {
+                            p.wallpaper()?;
+                            SetWindowDisplayAffinity(popup, WDA_NONE)?;
+                        }
                         SetWindowDisplayAffinity(hwnd, WDA_NONE)?;
                         println!("Eco");
                     }
-                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    if !hidden {
+                        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    }
+                    if panel.is_some() && !IsWindowVisible(popup).as_bool() {
+                        let _ = ShowWindow(popup, SW_SHOWNOACTIVATE);
+                        let _ = SetForegroundWindow(popup);
+                    }
                 }
                 if !*live && let Some(menu) = &menu {
                     menu.affinity(false)?;
@@ -166,7 +195,7 @@ fn session(
             }
             if let Some(source) = &mut capture {
                 if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                    if let Err(e) = source.next(&mut renderer) {
+                    if let Err(e) = source.next(&mut renderer, hidden, panel.as_mut()) {
                         eprintln!("Capture interrupted: {e}");
                         *live = false;
                         refresh = true;
@@ -197,6 +226,33 @@ fn session(
                 {
                     rescan = true
                 }
+                controls::TOGGLE if !full && let Some(menu) = &menu => {
+                    if panel.take().is_none() {
+                        match controls::Controls::open(popup, menu.hwnd, &renderer) {
+                            Ok(p) => panel = Some(p),
+                            Err(e) => eprintln!("Cannot open controls: {e}"),
+                        }
+                    }
+                    refresh = true;
+                }
+                controls::CLOSE if msg.hwnd == popup => {
+                    if panel.take().is_some() {
+                        refresh = true;
+                    }
+                }
+                _ if msg.hwnd == popup && !popup.is_invalid() => {
+                    if let Some(p) = &mut panel
+                        && let Some(c) = &mut p.controls
+                    {
+                        match c.message(&msg) {
+                            Ok(true) if !*live || p.frames > 0 => p.draw(*live)?,
+                            Err(e) => eprintln!("Control: {e}"),
+                            _ => {}
+                        }
+                    } else {
+                        DispatchMessageW(&msg);
+                    }
+                }
                 menubar::REPOSITION => {
                     if let Some(bar) = bar
                         && bar.position()?
@@ -223,7 +279,10 @@ fn session(
                     }
                     if let Some(d) = &mut renderer.dock {
                         ticks = ticks.wrapping_add(1);
-                        if (std::mem::take(&mut rescan) || ticks.is_multiple_of(40)) && d.sync()? {
+                        if panel.is_none()
+                            && (std::mem::take(&mut rescan) || ticks.is_multiple_of(40))
+                            && d.sync()?
+                        {
                             println!(
                                 "Dock apps changed at tick {ticks}, live frames: {}",
                                 renderer.frames
@@ -288,6 +347,9 @@ fn session(
                     DispatchMessageW(&msg);
                 }
             }
+        }
+        if let Some(p) = &panel {
+            println!("Controls live frames: {}", p.frames);
         }
         println!("Live frames: {}", renderer.frames);
         Ok(false)
@@ -365,7 +427,18 @@ fn run() -> Result<()> {
             return Err(Error::from_thread());
         }
         let subscribed = mode.starts_with("--dock") && RegisterShellHookWindow(hwnd).as_bool();
-        while session(hwnd, &mut live, &mode, &mut watch, &mut bar)? {}
+        let popup = if bar.is_some() {
+            controls::create(instance)?
+        } else {
+            HWND::default()
+        };
+        if bar.is_some() && std::env::args().any(|s| s == "--controls") {
+            PostMessageW(Some(hwnd), controls::TOGGLE, WPARAM(0), LPARAM(0))?;
+        }
+        while session(hwnd, &mut live, &mode, &mut watch, &mut bar, popup)? {}
+        if !popup.is_invalid() {
+            DestroyWindow(popup)?;
+        }
         drop(bar);
         if subscribed {
             let _ = DeregisterShellHookWindow(hwnd);

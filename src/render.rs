@@ -1,5 +1,5 @@
-use crate::dock::Dock;
 use crate::geometry::Area;
+use crate::{controls::Controls, dock::Dock};
 use windows::{
     Win32::{
         Foundation::*,
@@ -18,17 +18,26 @@ use windows::{
     core::{Error, HSTRING, Interface, Result, w},
 };
 
-pub struct Renderer {
-    pub dock: Option<Dock>,
+#[derive(Clone)]
+pub struct Gpu {
+    composition: IDCompositionDevice,
+    factory: IDXGIFactory2,
     pub device: ID3D11Device,
     pub output: IDXGIOutput1,
     pub context: ID3D11DeviceContext,
+}
+
+pub struct Renderer {
+    pub dock: Option<Dock>,
+    pub controls: Option<Controls>,
+    pub gpu: Gpu,
     pub background: ID3D11Texture2D,
     pub area: Area,
     pub frames: u64,
+    snapshot_pending: std::cell::Cell<bool>,
     surface: Surface,
-    composition: IDCompositionDevice,
-    factory: IDXGIFactory2,
+    ps: ID3D11PixelShader,
+    resource: ID3D11ShaderResourceView,
     view: ID3D11RenderTargetView,
     white: ID2D1SolidColorBrush,
     title: IDWriteTextFormat,
@@ -127,7 +136,7 @@ fn primary() -> Result<(IDXGIFactory2, IDXGIAdapter, IDXGIOutput1)> {
 }
 
 impl Renderer {
-    pub fn new(hwnd: HWND, area: Area, dpi: u32, mut dock: Option<Dock>) -> Result<Self> {
+    pub fn new(hwnd: HWND, area: Area, dpi: u32, dock: Option<Dock>) -> Result<Self> {
         unsafe {
             let (factory, adapter, output) = primary()?;
             let name = adapter.GetDesc()?.Description;
@@ -155,16 +164,57 @@ impl Renderer {
             )?;
             let device = device.unwrap();
             let context = context.unwrap();
+            let composition: IDCompositionDevice =
+                DCompositionCreateDevice(&device.cast::<IDXGIDevice>()?)?;
+            let render_dpi = dock.as_ref().map_or(dpi as f32, |d| d.scale * 96.);
+
+            let gpu = Gpu {
+                device,
+                context,
+                output,
+                composition,
+                factory,
+            };
+            Self::attach(gpu, hwnd, area, render_dpi, dock, None)
+        }
+    }
+
+    pub fn controls(&self, hwnd: HWND, area: Area, scale: f32, controls: Controls) -> Result<Self> {
+        Self::attach(
+            self.gpu.clone(),
+            hwnd,
+            area,
+            scale * 96.,
+            None,
+            Some(controls),
+        )
+    }
+
+    fn attach(
+        gpu: Gpu,
+        hwnd: HWND,
+        area: Area,
+        render_dpi: f32,
+        mut dock: Option<Dock>,
+        controls: Option<Controls>,
+    ) -> Result<Self> {
+        unsafe {
+            let device = &gpu.device;
+            let context = &gpu.context;
             let (width, height) = (area.w as u32, area.h as u32);
             let format = DXGI_FORMAT_B8G8R8A8_UNORM;
             let samples = DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
             };
-            let composition: IDCompositionDevice =
-                DCompositionCreateDevice(&device.cast::<IDXGIDevice>()?)?;
-            let render_dpi = dock.as_ref().map_or(dpi as f32, |d| d.scale * 96.);
-            let surface = Surface::new(hwnd, area, render_dpi, &factory, &device, &composition)?;
+            let surface = Surface::new(
+                hwnd,
+                area,
+                render_dpi,
+                &gpu.factory,
+                device,
+                &gpu.composition,
+            )?;
             let back: ID3D11Texture2D = surface.swap.GetBuffer(0)?;
             let mut view = None;
             device.CreateRenderTargetView(&back, None, Some(&mut view))?;
@@ -205,7 +255,9 @@ impl Renderer {
                 Some(&mut vs),
             )?;
             device.CreatePixelShader(
-                if dock.is_some() {
+                if controls.is_some() {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/controls"))
+                } else if dock.is_some() {
                     include_bytes!(concat!(env!("OUT_DIR"), "/dock"))
                 } else {
                     include_bytes!(concat!(env!("OUT_DIR"), "/ps"))
@@ -214,17 +266,8 @@ impl Renderer {
                 Some(&mut ps),
             )?;
             context.VSSetShader(vs.as_ref(), None);
-            context.PSSetShader(ps.as_ref(), None);
-            context.PSSetShaderResources(0, Some(&[resource]));
             context.PSSetSamplers(0, Some(&[sampler]));
             context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            context.RSSetViewports(Some(&[D3D11_VIEWPORT {
-                Width: width as f32,
-                Height: height as f32,
-                MaxDepth: 1.,
-                ..Default::default()
-            }]));
-
             let text = &surface.text;
             let white = text.CreateSolidColorBrush(
                 &D2D1_COLOR_F {
@@ -252,15 +295,17 @@ impl Renderer {
             }
             Ok(Self {
                 dock,
-                device,
-                output,
-                context,
+                controls,
+                gpu,
+                ps: ps.unwrap(),
+                resource: resource.unwrap(),
                 background,
                 area,
                 frames: 0,
+                snapshot_pending: std::cell::Cell::new(
+                    std::env::args().any(|arg| arg == "--snapshot"),
+                ),
                 surface,
-                composition,
-                factory,
                 view: view.unwrap(),
                 white,
                 title: font(13., DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
@@ -274,9 +319,9 @@ impl Renderer {
             hwnd,
             area,
             scale * 96.,
-            &self.factory,
-            &self.device,
-            &self.composition,
+            &self.gpu.factory,
+            &self.gpu.device,
+            &self.gpu.composition,
         )
     }
 
@@ -297,7 +342,7 @@ impl Renderer {
             )?;
             let frame = decoder.GetFrame(0)?;
             let scaler = wic.CreateBitmapScaler()?;
-            let screen = self.output.GetDesc()?.DesktopCoordinates;
+            let screen = self.gpu.output.GetDesc()?.DesktopCoordinates;
             // shortcut: stretch layout on the primary display, add fit/fill for other wallpaper styles.
             scaler.Initialize(
                 &frame,
@@ -326,7 +371,7 @@ impl Renderer {
                 (w * 4) as u32,
                 &mut pixels,
             )?;
-            self.context.UpdateSubresource(
+            self.gpu.context.UpdateSubresource(
                 &self.background,
                 0,
                 None,
@@ -340,8 +385,11 @@ impl Renderer {
 
     pub fn draw(&self, live: bool) -> Result<()> {
         self.paint(if live { "Live" } else { "Eco" })?;
-        if self.frames == 0 && std::env::args().nth(2).as_deref() == Some("--snapshot") {
-            self.snapshot(if self.dock.is_some() {
+        if self.snapshot_pending.get() && self.controls.as_ref().is_none_or(|c| c.ready) {
+            self.snapshot_pending.set(false);
+            self.snapshot(if self.controls.is_some() {
+                w!("target/controls.png")
+            } else if self.dock.is_some() {
                 w!("target/dock.png")
             } else if live {
                 w!("target/live.png")
@@ -354,11 +402,27 @@ impl Renderer {
 
     fn paint(&self, status: &str) -> Result<()> {
         unsafe {
-            self.context
-                .OMSetRenderTargets(Some(&[Some(self.view.clone())]), None);
-            self.context.Draw(3, 0);
-            self.context.OMSetRenderTargets(None, None);
+            let context = &self.gpu.context;
+            context.PSSetShader(&self.ps, None);
+            context.PSSetShaderResources(0, Some(&[Some(self.resource.clone())]));
+            context.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                Width: self.area.w as f32,
+                Height: self.area.h as f32,
+                MaxDepth: 1.,
+                ..Default::default()
+            }]));
+            context.OMSetRenderTargets(Some(&[Some(self.view.clone())]), None);
+            context.Draw(3, 0);
+            context.PSSetShaderResources(0, Some(&[None]));
+            context.PSSetShader(None, None);
+            self.gpu.context.OMSetRenderTargets(None, None);
             self.surface.text.BeginDraw();
+            if let Some(panel) = &self.controls {
+                let result =
+                    panel.paint(&self.surface.text, &self.white, &self.title, &self.status);
+                self.surface.text.EndDraw(None, None)?;
+                return result;
+            }
             if let Some(dock) = &self.dock {
                 let result = dock.paint(&self.surface.text, &self.white);
                 self.surface.text.EndDraw(None, None)?;
@@ -395,7 +459,8 @@ impl Renderer {
             desc.MiscFlags = 0;
             desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
             let mut staging = None;
-            self.device
+            self.gpu
+                .device
                 .CreateTexture2D(&desc, None, Some(&mut staging))?;
             Ok(staging.unwrap())
         }
@@ -408,9 +473,10 @@ impl Renderer {
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             back.GetDesc(&mut desc);
             let staging = self.staging()?;
-            self.context.CopyResource(&staging, &back);
+            self.gpu.context.CopyResource(&staging, &back);
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-            self.context
+            self.gpu
+                .context
                 .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
             let stride = desc.Width * 4;
             let mut pixels = Vec::with_capacity((stride * desc.Height) as usize);
@@ -418,7 +484,7 @@ impl Renderer {
                 let start = map.pData.cast::<u8>().add((row * map.RowPitch) as usize);
                 pixels.extend_from_slice(std::slice::from_raw_parts(start, stride as usize));
             }
-            self.context.Unmap(&staging, 0);
+            self.gpu.context.Unmap(&staging, 0);
             for pixel in pixels.as_chunks_mut::<4>().0 {
                 if let Some(alpha) = std::num::NonZeroU32::new(pixel[3] as u32) {
                     for c in &mut pixel[..3] {
@@ -472,7 +538,8 @@ fn rim_refracts_a_stripe_after_present() -> Result<()> {
         )?;
         let r = Renderer::new(hwnd, Area::capsule(1920, 96), 96, None)?;
         let mut bg = vec![0xff112635u32; 164 * 88];
-        r.context
+        r.gpu
+            .context
             .UpdateSubresource(&r.background, 0, None, bg.as_ptr().cast(), 656, 0);
         r.draw(false)?;
         for y in 0..88 {
@@ -485,7 +552,8 @@ fn rim_refracts_a_stripe_after_present() -> Result<()> {
                 }
             }
         }
-        r.context
+        r.gpu
+            .context
             .UpdateSubresource(&r.background, 0, None, bg.as_ptr().cast(), 656, 0);
         r.paint("Test")?;
         let pixels = r.snapshot(w!("target/stripes.png"))?;
