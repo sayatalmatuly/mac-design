@@ -58,7 +58,13 @@ fn check_shell(conflict: bool) -> Result<()> {
         let before = work_area()?;
         let tray = FindWindowW(w!("Shell_TrayWnd"), None)?;
         let was_visible = IsWindowVisible(tray);
-        let mut shell = Shell(Command::new(exe).arg("--dock-eco").spawn()?);
+        let profile = std::env::temp_dir().join(format!("glasshell-test-{}", std::process::id()));
+        let mut shell = Shell(
+            Command::new(exe)
+                .arg("--dock-eco")
+                .env("LOCALAPPDATA", profile)
+                .spawn()?,
+        );
         let child = &mut shell.0;
         let owned = |hwnd: HWND| {
             let mut pid = 0;
@@ -82,6 +88,20 @@ fn check_shell(conflict: bool) -> Result<()> {
         GetWindowRect(bar, &mut rect)?;
         assert!(rect.bottom > before.top);
         assert_eq!(work_area()?.top, rect.bottom);
+        if !conflict {
+            for _ in 0..12 {
+                PostMessageW(Some(bar), WM_APP + 12, WPARAM(0), LPARAM(0))?;
+                let settings = wait_for(w!("glasshell.settings"));
+                PostMessageW(Some(settings), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+                for _ in 0..100 {
+                    if !owned(settings) {
+                        break;
+                    }
+                    sleep(Duration::from_millis(50));
+                }
+                assert!(!owned(settings));
+            }
+        }
         let height = rect.bottom - rect.top;
         let center = height / 2;
         let x = rect.right - rect.left - 161 * height / 32;

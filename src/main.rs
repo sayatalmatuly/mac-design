@@ -5,9 +5,11 @@ mod capture;
 mod controls;
 mod dock;
 mod geometry;
+mod locale;
 mod menubar;
 mod render;
 mod search;
+mod settings;
 mod taskbar;
 
 use capture::Capture;
@@ -82,7 +84,7 @@ fn session(
     watch: &mut Option<std::process::Child>,
     bar: &mut Option<menubar::AppBar>,
     popup: HWND,
-    hotkey: bool,
+    settings: &mut settings::Settings,
 ) -> Result<bool> {
     unsafe {
         let dpi = GetDpiForWindow(hwnd);
@@ -124,6 +126,13 @@ fn session(
         } else {
             None
         };
+        if let Some(m) = &mut menu {
+            m.preferences(settings.p.collapsed)?;
+        }
+        let mut sheet = None;
+        if settings.open {
+            sheet = Some(settings.show(&renderer, *live)?);
+        }
         let shell_message = RegisterWindowMessageW(w!("SHELLHOOK"));
         let mut panel: Option<Renderer> = None;
         let mut rescan = false;
@@ -140,6 +149,9 @@ fn session(
                 full = fullscreen();
                 if full {
                     panel = None;
+                }
+                if sheet.is_some() {
+                    settings.visibility(!full);
                 }
                 hidden = full || tucked;
                 if panel.is_some()
@@ -193,6 +205,9 @@ fn session(
                 if !*live && let Some(menu) = &menu {
                     menu.affinity(false)?;
                 }
+                if let Some(s) = &sheet {
+                    settings.paint(s, &renderer, *live, false)?;
+                }
                 refresh = false;
             }
             if let Some(source) = &mut capture {
@@ -209,6 +224,32 @@ fn session(
             }
             match msg.message {
                 WM_QUIT => break,
+                settings::OPEN if !full && menu.is_some() => {
+                    panel = None;
+                    refresh = true;
+                    if sheet.is_none() {
+                        sheet = Some(settings.show(&renderer, *live)?);
+                    } else {
+                        settings.raise();
+                    }
+                }
+                _ if msg.hwnd == settings.hwnd && !msg.hwnd.is_invalid() => {
+                    if let Some(surface) = &sheet {
+                        let before = *live;
+                        if settings.message(&msg, surface, &mut renderer, live, hwnd)? {
+                            sheet = None;
+                        }
+                        refresh |= before != *live;
+                        if settings.changed {
+                            settings.changed = false;
+                            if let Some(m) = &mut menu {
+                                m.preferences(settings.p.collapsed)?;
+                            }
+                        }
+                    } else {
+                        DispatchMessageW(&msg);
+                    }
+                }
                 WM_APP => {
                     *live = !*live;
                     refresh = true;
@@ -232,7 +273,9 @@ fn session(
                     if !full && let Some(menu) = &menu =>
                 {
                     if msg.message == WM_HOTKEY
-                        && (!hotkey || msg.wParam.0 != search::HOTKEY as usize || msg.hwnd != hwnd)
+                        && (!settings.hotkey
+                            || msg.wParam.0 != search::HOTKEY as usize
+                            || msg.hwnd != hwnd)
                     {
                         continue;
                     }
@@ -251,7 +294,7 @@ fn session(
                             PM_REMOVE,
                         );
                         let opened = if search {
-                            search::Search::open(popup, &renderer, hotkey)
+                            search::Search::open(popup, &renderer, settings.hotkey)
                         } else {
                             controls::Controls::open(popup, menu.hwnd, &renderer)
                         };
@@ -339,7 +382,15 @@ fn session(
                     }
                 }
                 _ if menu.as_ref().is_some_and(|m| m.hwnd == msg.hwnd) => {
-                    menu.as_mut().unwrap().message(&msg)?;
+                    let m = menu.as_mut().unwrap();
+                    m.message(&msg)?;
+                    if settings.p.collapsed != m.collapsed {
+                        settings.p.collapsed = m.collapsed;
+                        settings.save();
+                        if let Some(s) = &sheet {
+                            settings.paint(s, &renderer, *live, false)?;
+                        }
+                    }
                 }
                 WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP
                     if renderer.dock.is_some() =>
@@ -468,11 +519,18 @@ fn run() -> Result<()> {
         } else {
             HWND::default()
         };
-        let hotkey = bar.is_some() && search::register(hwnd);
+        let mut settings = settings::Settings::new(instance, hwnd, bar.is_some())?;
+        if mode == "--dock" && settings.p.eco {
+            live = false;
+        }
         if bar.is_some() {
             println!(
                 "Alt+Space: {}",
-                if hotkey { "registered" } else { "unavailable" }
+                if settings.hotkey {
+                    "registered"
+                } else {
+                    "unavailable"
+                }
             );
             if std::env::args().any(|s| s == "--search") {
                 PostMessageW(Some(hwnd), search::TOGGLE, WPARAM(0), LPARAM(0))?;
@@ -480,8 +538,16 @@ fn run() -> Result<()> {
                 PostMessageW(Some(hwnd), controls::TOGGLE, WPARAM(0), LPARAM(0))?;
             }
         }
-        while session(hwnd, &mut live, &mode, &mut watch, &mut bar, popup, hotkey)? {}
-        if hotkey {
+        while session(
+            hwnd,
+            &mut live,
+            &mode,
+            &mut watch,
+            &mut bar,
+            popup,
+            &mut settings,
+        )? {}
+        if settings.hotkey {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(
                 Some(hwnd),
                 search::HOTKEY,
@@ -490,6 +556,7 @@ fn run() -> Result<()> {
         if !popup.is_invalid() {
             DestroyWindow(popup)?;
         }
+        drop(settings);
         drop(bar);
         if subscribed {
             let _ = DeregisterShellHookWindow(hwnd);

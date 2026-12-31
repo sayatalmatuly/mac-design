@@ -500,9 +500,13 @@ impl Renderer {
     }
 
     pub fn staging(&self) -> Result<ID3D11Texture2D> {
+        self.staging_for(&self.background)
+    }
+
+    fn staging_for(&self, texture: &ID3D11Texture2D) -> Result<ID3D11Texture2D> {
         unsafe {
             let mut desc = D3D11_TEXTURE2D_DESC::default();
-            self.background.GetDesc(&mut desc);
+            texture.GetDesc(&mut desc);
             desc.Usage = D3D11_USAGE_STAGING;
             desc.BindFlags = 0;
             desc.MiscFlags = 0;
@@ -517,11 +521,19 @@ impl Renderer {
 
     // Opt-in readback of the small premultiplied surface before Present, never the desktop.
     fn snapshot(&self, file: windows::core::PCWSTR) -> Result<Vec<u8>> {
+        self.snapshot_surface(&self.surface, file)
+    }
+
+    pub fn snapshot_surface(
+        &self,
+        surface: &Surface,
+        file: windows::core::PCWSTR,
+    ) -> Result<Vec<u8>> {
         unsafe {
-            let back: ID3D11Texture2D = self.surface.swap.GetBuffer(0)?;
+            let back: ID3D11Texture2D = surface.swap.GetBuffer(0)?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             back.GetDesc(&mut desc);
-            let staging = self.staging()?;
+            let staging = self.staging_for(&back)?;
             self.gpu.context.CopyResource(&staging, &back);
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
             self.gpu

@@ -22,7 +22,7 @@ impl MenuBar {
     fn label(&self, item: Item) -> Option<(&str, &IDWriteTextFormat)> {
         Some(match item {
             App => (&self.title, &self.bold),
-            Menu(label) => (label, &self.regular),
+            Menu(label) => (crate::locale::tr(label), &self.regular),
             Language => (&self.language, &self.bold),
             Clock => (&self.clock, &self.regular),
             _ => return None,

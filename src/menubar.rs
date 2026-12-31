@@ -268,8 +268,8 @@ pub struct MenuBar {
     bold: IDWriteTextFormat,
     slots: Vec<Slot>,
     hover: Option<Item>,
-    collapsed: bool,
-    target: HWND,
+    pub collapsed: bool,
+    pub target: HWND,
     app: Option<App>,
     title: String,
     language: String,
@@ -298,7 +298,7 @@ fn clock() -> String {
         let now = GetLocalTime();
         let mut buf = [0; 64];
         let n = GetDateFormatEx(
-            w!("ru-RU"),
+            [w!("ru-RU"), w!("en-US"), w!("fr-FR")][crate::locale::current()],
             Default::default(),
             Some(&now),
             w!("ddd d MMM"),
@@ -380,6 +380,15 @@ impl MenuBar {
         Ok(())
     }
 
+    pub fn preferences(&mut self, collapsed: bool) -> Result<()> {
+        self.collapsed = collapsed;
+        if self.target == unsafe { GetShellWindow() } {
+            self.title = crate::locale::tr("Рабочий стол").into();
+        }
+        self.layout()?;
+        self.draw()
+    }
+
     pub fn update(&mut self) -> Result<()> {
         unsafe {
             let fg = GetForegroundWindow();
@@ -390,7 +399,7 @@ impl MenuBar {
                 self.target = fg;
                 self.app = apps::from_window(fg)?;
                 let name = if fg == GetShellWindow() {
-                    "Рабочий стол"
+                    crate::locale::tr("Рабочий стол")
                 } else {
                     self.app.as_ref().map_or("Windows", App::name)
                 };
@@ -549,6 +558,11 @@ impl MenuBar {
             }
             let popup = Owned::new(CreatePopupMenu()?);
             let add = |id: usize, label: &str| {
+                let label = if id < 10 || item == Logo {
+                    crate::locale::tr(label)
+                } else {
+                    label
+                };
                 AppendMenuW(
                     *popup,
                     if id == 0 { MF_GRAYED } else { MF_STRING },
@@ -564,6 +578,7 @@ impl MenuBar {
                 self.app.is_some() && target != GetShellWindow() && style & WS_SYSMENU.0 != 0;
             match item {
                 Logo => {
+                    add(10, "Настройки glasshell")?;
                     add(1, "Параметры Windows")?;
                     add(2, "Выйти из glasshell")?;
                 }
@@ -658,6 +673,9 @@ impl MenuBar {
                 )
             };
             match cmd {
+                10 if item == Logo => {
+                    PostMessageW(Some(self.hwnd), crate::settings::OPEN, WPARAM(0), LPARAM(0))
+                }
                 1 => apps::open(if item == Language {
                     "ms-settings:regionlanguage"
                 } else {

@@ -250,16 +250,19 @@ fn results(req: Request, apps: &mut Option<Result<Vec<Item>>>, pinned: &[Item]) 
     } else if matches!(kind, App | All) {
         match apps.get_or_insert_with(applications) {
             Ok(list) => items.extend(list.iter().filter(|x| rank(&x.name, &q).is_some()).cloned()),
-            Err(_) => hint = "Приложения недоступны",
+            Err(_) => hint = crate::locale::tr("Приложения недоступны"),
         }
     }
     if matches!(kind, Setting | All) {
         for &(label, uri, aliases) in SETTINGS {
-            if rank(label, &q).is_some() || rank(&format!("{label} {aliases} {uri}"), &q).is_some()
+            let translated = crate::locale::tr(label);
+            if rank(translated, &q).is_some()
+                || rank(label, &q).is_some()
+                || rank(&format!("{label} {aliases} {uri}"), &q).is_some()
             {
                 items.push(Item::new(
                     Setting,
-                    label.to_owned(),
+                    translated.to_owned(),
                     format!("ms-settings:{uri}"),
                 ));
             }
@@ -268,13 +271,13 @@ fn results(req: Request, apps: &mut Option<Result<Vec<Item>>>, pinned: &[Item]) 
     if matches!(kind, File | All) && !q.is_empty() {
         match files(&q) {
             Ok(entries) => items.extend(entries),
-            Err(_) => hint = "Индекс Windows недоступен",
+            Err(_) => hint = crate::locale::tr("Индекс Windows недоступен"),
         }
     }
     if kind == Clip {
         match clips() {
             Ok(list) => items.extend(list.into_iter().filter(|v| rank(&v.name, &q).is_some())),
-            Err(_) => hint = "Буфер обмена недоступен",
+            Err(_) => hint = crate::locale::tr("Буфер обмена недоступен"),
         }
     }
     if !q.is_empty() {
@@ -311,7 +314,7 @@ pub fn start(hwnd: HWND, pinned: Vec<Item>) -> Result<(Sender<Request>, Receiver
                     Reply {
                         id: request.id,
                         items: vec![],
-                        hint: "Поиск недоступен",
+                        hint: crate::locale::tr("Поиск недоступен"),
                         paste: None,
                     }
                 };

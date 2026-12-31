@@ -88,7 +88,15 @@ impl Search {
             let start = 80. - (cursor - 486.).max(0.);
             rt.PushAxisAlignedClip(&rect(78., 24., 497., 54.), D2D1_ANTIALIAS_MODE_ALIASED);
             if value.is_empty() {
-                label("Поиск", 84., 24., 480., 54., &input, &dim);
+                label(
+                    crate::locale::tr("Поиск"),
+                    84.,
+                    24.,
+                    480.,
+                    54.,
+                    &input,
+                    &dim,
+                );
             } else {
                 if self.input.select_all {
                     pill(start, 34., measure(value)?, 34., 4., &accent);
@@ -105,7 +113,7 @@ impl Search {
                 if value.is_empty() {
                     "Esc"
                 } else {
-                    "Сброс"
+                    crate::locale::tr("Сброс")
                 },
                 586.,
                 37.,
@@ -122,7 +130,7 @@ impl Search {
                     pill(x, 86., w, 30., 15., &wash);
                 }
                 label(
-                    name,
+                    crate::locale::tr(name),
                     x,
                     86.,
                     w,
@@ -133,16 +141,16 @@ impl Search {
             }
             pill(36., 129., 596., 1., 0., &wash);
             let empty = match &self.reply {
-                None => Some("Ищем…"),
+                None => Some(crate::locale::tr("Ищем…")),
                 Some(r) if !r.items.is_empty() => None,
                 Some(r) if !r.hint.is_empty() => Some(r.hint),
                 _ if TABS[self.tab].0 == Kind::File && value.trim().is_empty() => {
-                    Some("Введите часть имени файла")
+                    Some(crate::locale::tr("Введите часть имени файла"))
                 }
                 _ if TABS[self.tab].0 == Kind::Clip && value.trim().is_empty() => {
-                    Some("В буфере нет доступного текста")
+                    Some(crate::locale::tr("В буфере нет доступного текста"))
                 }
-                _ => Some("Ничего не найдено"),
+                _ => Some(crate::locale::tr("Ничего не найдено")),
             };
             if let Some(message) = empty {
                 label(message, 40., 250., 588., 60., title, &dim);
@@ -151,14 +159,14 @@ impl Search {
             small.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
             icons.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             let mut footer = if self.hotkey {
-                "Alt+Space   ·   Открыть или закрыть"
+                crate::locale::tr("Alt+Space   ·   Открыть или закрыть")
             } else {
-                "Alt+Space недоступен   ·   Используйте лупу"
+                crate::locale::tr("Alt+Space недоступен   ·   Используйте лупу")
             };
-            let mut action = "Enter   Открыть";
+            let mut action = crate::locale::tr("Enter   Открыть");
             if TABS[self.tab].0 == Kind::Clip {
-                footer = "Текст из буфера и истории Windows";
-                action = "Enter   В буфер";
+                footer = crate::locale::tr("Текст из буфера и истории Windows");
+                action = crate::locale::tr("Enter   В буфер");
             }
             if let Some(r) = &self.reply {
                 if !r.hint.is_empty() {
@@ -171,7 +179,7 @@ impl Search {
                         pill(28., y + 1., 612., ROW - 2., 14., &accent);
                     }
                     let (glyph, sub, color) = match item.kind {
-                        Kind::App => ("\u{e71d}", "Приложение", 0x2374e3),
+                        Kind::App => ("\u{e71d}", crate::locale::tr("Приложение"), 0x2374e3),
                         Kind::File => ("\u{e7c3}", item.target.as_str(), 0x218f91),
                         Kind::Setting => {
                             let (icon, color) = match item.target.as_str() {
@@ -181,14 +189,14 @@ impl Search {
                                 "ms-settings:network-wifi" => ("\u{e701}", 0x228bac),
                                 _ => ("\u{e713}", 0x607993),
                             };
-                            (icon, "Параметры Windows", color)
+                            (icon, crate::locale::tr("Параметры Windows"), color)
                         }
                         Kind::Clip => (
                             "\u{e77f}",
                             if item.clip.is_some() {
-                                "История буфера"
+                                crate::locale::tr("История буфера")
                             } else {
-                                "Сейчас в буфере"
+                                crate::locale::tr("Сейчас в буфере")
                             },
                             0x9361cf,
                         ),
@@ -233,7 +241,7 @@ impl Search {
             pill(36., 458., 596., 1., 0., &wash);
             label(footer, 42., 460., 313., 33., small, &dim);
             label(
-                "Tab   Разделы       ↑ ↓   Выбор",
+                crate::locale::tr("Tab   Разделы       ↑ ↓   Выбор"),
                 362.,
                 460.,
                 166.,

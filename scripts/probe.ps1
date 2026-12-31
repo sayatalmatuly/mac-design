@@ -4,6 +4,7 @@ param(
     [switch]$Idle,
     [switch]$Controls,
     [switch]$Search,
+    [switch]$Settings,
     [switch]$Snapshot
 )
 $ErrorActionPreference = 'Stop'
@@ -12,8 +13,8 @@ $root = Split-Path $PSScriptRoot
 $log = "$root\target\probe-$Mode"
 $arguments = @("--$Mode")
 if ($Snapshot) { $arguments += '--snapshot' }
-if ($Search -and $Controls) { throw 'Measure one panel at a time' }
-$panel = if ($Search) { 'Search' } elseif ($Controls) { 'Controls' }
+if (($Search -and $Controls) -or ($Settings -and ($Search -or $Controls))) { throw 'Measure one panel at a time' }
+$panel = if ($Settings) { 'Settings' } elseif ($Search) { 'Search' } elseif ($Controls) { 'Controls' }
 if ($panel) {
     if ($Mode -notlike 'dock*') { throw 'Panels require dock or dock-eco' }
     $arguments += "--$($panel.ToLowerInvariant())"
@@ -32,7 +33,7 @@ try {
     & "$PSScriptRoot\measure.ps1" -LimitMB $limit -Samples $Samples -Idle:$Idle |
         Tee-Object -FilePath "$log.txt"
     if ($p.HasExited) { throw 'glasshell exited during measurement' }
-    $unexpected = if ($panel) { "^$panel closed" } else { '^(Controls|Search) ready:' }
+    $unexpected = if ($panel) { "^$panel closed" } else { '^(Controls|Search|Settings) ready:' }
     if (Select-String -Path "$log.out" -Pattern $unexpected) {
         throw 'Panel visibility changed during measurement'
     }
@@ -49,6 +50,6 @@ if ((Get-Item "$log.err").Length) { throw "See $log.err" }
 if ($Mode -in 'capture','dock' -and !(Select-String -Path "$log.out" -Pattern '^Live frames: [1-9]')) {
     throw 'No live frame confirmed'
 }
-if ($panel -and $Mode -eq 'dock' -and !(Select-String -Path "$log.out" -Pattern "^$panel live frames: [1-9]")) {
+if ($panel -and !$Settings -and $Mode -eq 'dock' -and !(Select-String -Path "$log.out" -Pattern "^$panel live frames: [1-9]")) {
     throw "No live frame confirmed for $panel"
 }

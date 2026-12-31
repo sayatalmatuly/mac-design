@@ -136,7 +136,7 @@ impl Search {
             paste,
         };
         if self.tx.send(req).is_err() {
-            self.failed("Поиск недоступен");
+            self.failed(crate::locale::tr("Поиск недоступен"));
         }
     }
 
@@ -167,7 +167,7 @@ impl Search {
         if ok {
             self.close()?;
         } else {
-            self.failed("Не удалось открыть результат");
+            self.failed(crate::locale::tr("Не удалось открыть результат"));
         }
         Ok(())
     }

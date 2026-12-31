@@ -22,21 +22,21 @@ fn hint(item: Button) -> &'static str {
     match item {
         Bluetooth => "Bluetooth",
         Wifi => "Wi-Fi",
-        Theme => "Цвета Windows",
-        Display => "Параметры экрана",
-        Share => "Обмен с устройствами",
-        Project => "Проецирование",
-        Shot => "Снимок экрана",
-        Record => "Запись экрана",
-        Focus => "Фокусировка",
-        BrightnessSlider => "Яркость экрана",
-        Mute => "Включить / выкл. звук",
-        Volume => "Громкость",
-        Output => "Выбрать аудиовыход",
-        Previous => "Предыдущий трек",
-        Play => "Пуск / пауза",
-        Next => "Следующий трек",
-        Settings => "Параметры Windows",
+        Theme => crate::locale::tr("Цвета Windows"),
+        Display => crate::locale::tr("Параметры экрана"),
+        Share => crate::locale::tr("Обмен с устройствами"),
+        Project => crate::locale::tr("Проецирование"),
+        Shot => crate::locale::tr("Снимок экрана"),
+        Record => crate::locale::tr("Запись экрана"),
+        Focus => crate::locale::tr("Фокусировка"),
+        BrightnessSlider => crate::locale::tr("Яркость экрана"),
+        Mute => crate::locale::tr("Включить / выкл. звук"),
+        Volume => crate::locale::tr("Громкость"),
+        Output => crate::locale::tr("Выбрать аудиовыход"),
+        Previous => crate::locale::tr("Предыдущий трек"),
+        Play => crate::locale::tr("Пуск / пауза"),
+        Next => crate::locale::tr("Следующий трек"),
+        Settings => crate::locale::tr("Параметры Windows"),
     }
 }
 
@@ -97,10 +97,10 @@ impl Controls {
                 label(hint(item), 69., y - 8., 80., true, white);
                 label(
                     match on {
-                        Some(true) => "Вкл.",
-                        Some(false) => "Выкл.",
-                        None if !self.ready => "Поиск…",
-                        None => "Параметры",
+                        Some(true) => crate::locale::tr("Вкл."),
+                        Some(false) => crate::locale::tr("Выкл."),
+                        None if !self.ready => crate::locale::tr("Поиск…"),
+                        None => crate::locale::tr("Параметры"),
                     },
                     69.,
                     y + 9.,
@@ -123,11 +123,13 @@ impl Controls {
                 .map(|v| v.title.as_str())
                 .filter(|t| !t.is_empty())
                 .unwrap_or(if song.is_some() {
-                    "Воспроизведение"
+                    crate::locale::tr("Воспроизведение")
                 } else {
-                    "Сейчас играет"
+                    crate::locale::tr("Сейчас играет")
                 });
-            let sub = song.map_or("Нет сеанса", |v| v.artist.as_str());
+            let sub = song.map_or(crate::locale::tr("Нет сеанса"), |v| {
+                v.artist.as_str()
+            });
             label(main, 178., 79., 116., true, white);
             label(sub, 178., 95., 116., false, &dim);
             for (i, item) in [Previous, Play, Next].into_iter().enumerate() {
@@ -161,9 +163,18 @@ impl Controls {
             }
             rt.FillRoundedRectangle(&rect(178., 254., 36., 36., 18.), &wash);
             glyph(rt, white, Focus, 196., 272., 0.9);
-            label("Фокусировка", 219., 272., 82., false, white);
-            for (item, text, y) in [(BrightnessSlider, "Яркость", 348.), (Volume, "Звук", 424.)]
-            {
+            label(
+                crate::locale::tr("Фокусировка"),
+                219.,
+                272.,
+                82.,
+                false,
+                white,
+            );
+            for (item, text, y) in [
+                (BrightnessSlider, crate::locale::tr("Яркость"), 348.),
+                (Volume, crate::locale::tr("Звук"), 424.),
+            ] {
                 let level = self
                     .drag
                     .filter(|(b, _)| *b == item)
@@ -172,8 +183,8 @@ impl Controls {
                 label(text, 28., y - 14., 127., true, white);
                 let value = match level {
                     None if !self.ready => "…".into(),
-                    None => "Параметры".into(),
-                    Some(_) if item == Volume && s.muted => "Без звука".into(),
+                    None => crate::locale::tr("Параметры").into(),
+                    Some(_) if item == Volume && s.muted => crate::locale::tr("Без звука").into(),
                     Some(v) => format!("{:.0}%", v * 100.),
                 };
                 small.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
@@ -205,7 +216,7 @@ impl Controls {
             }
             small.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             let footer = if s.error.is_some() {
-                "Недоступно"
+                crate::locale::tr("Недоступно")
             } else {
                 hint(self.hover.unwrap_or(Settings))
             };

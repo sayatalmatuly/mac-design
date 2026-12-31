@@ -123,7 +123,7 @@ impl Dock {
         Ok(dock)
     }
 
-    fn save(&self) -> Result<()> {
+    pub fn save(&self) -> Result<()> {
         let mut text = String::from(if self.auto_hide { "autohide\n" } else { "" });
         for app in self.apps.iter().filter(|a| a.pinned) {
             text.push_str(&format!("{}\t{}\n", app.path, app.launch));
@@ -360,22 +360,22 @@ impl Dock {
                 };
                 if let Some(a) = app {
                     add(0, a.name())?;
-                    add(1, "Новое окно")?;
+                    add(1, crate::locale::tr("Новое окно"))?;
                     add(
                         2,
                         if a.pinned {
-                            "Открепить"
+                            crate::locale::tr("Открепить")
                         } else {
-                            "Закрепить"
+                            crate::locale::tr("Закрепить")
                         },
                     )?;
                     AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
                     add(
                         0,
                         if recent.is_empty() {
-                            "Нет недавних файлов"
+                            crate::locale::tr("Нет недавних файлов")
                         } else {
-                            "Недавние файлы"
+                            crate::locale::tr("Недавние файлы")
                         },
                     )?;
                     for (j, file) in recent.iter().enumerate() {
@@ -388,26 +388,26 @@ impl Dock {
                         )?;
                     }
                 } else {
-                    add(3, "Открыть корзину")?
+                    add(3, crate::locale::tr("Открыть корзину"))?
                 }
                 AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
                 add(
                     4,
                     if self.auto_hide {
-                        "Всегда показывать Dock"
+                        crate::locale::tr("Всегда показывать Dock")
                     } else {
-                        "Скрывать Dock автоматически"
+                        crate::locale::tr("Скрывать Dock автоматически")
                     },
                 )?;
                 add(
                     5,
                     if *live {
-                        "Перейти на обои (Eco)"
+                        crate::locale::tr("Перейти на обои (Eco)")
                     } else {
-                        "Включить живое стекло"
+                        crate::locale::tr("Включить живое стекло")
                     },
                 )?;
-                add(6, "Выйти из glasshell")?;
+                add(6, crate::locale::tr("Выйти из glasshell"))?;
                 let mut p = POINT::default();
                 GetCursorPos(&mut p)?;
                 let _ = SetForegroundWindow(hwnd);
