@@ -26,7 +26,7 @@ use windows::{
             WindowsAndMessaging::*,
         },
     },
-    core::{Error, Result, w},
+    core::{Error, PWSTR, Result, w},
 };
 
 unsafe extern "system" fn window(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -498,8 +498,46 @@ fn overlay(
     }
 }
 
+fn check_notifications() -> Result<()> {
+    use windows::UI::Notifications::Management::{
+        UserNotificationListener, UserNotificationListenerAccessStatus as Access,
+    };
+    use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+
+    let mut len = 0;
+    match unsafe { GetCurrentPackageFullName(&mut len, None) } {
+        APPMODEL_ERROR_NO_PACKAGE => {
+            println!("Notifications unavailable: APPMODEL_ERROR_NO_PACKAGE (15700)");
+            return Ok(());
+        }
+        ERROR_INSUFFICIENT_BUFFER => {}
+        status => return status.ok(),
+    }
+    let mut name = vec![0; len as usize];
+    unsafe { GetCurrentPackageFullName(&mut len, Some(PWSTR(name.as_mut_ptr()))).ok()? };
+    println!(
+        "Package: {}",
+        String::from_utf16_lossy(&name[..len as usize - 1])
+    );
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+    let result =
+        UserNotificationListener::Current().and_then(|listener| listener.GetAccessStatus());
+    unsafe { CoUninitialize() };
+    let status = match result? {
+        Access::Allowed => "allowed",
+        Access::Denied => "denied",
+        Access::Unspecified => "unspecified",
+        _ => "unknown",
+    };
+    println!("Notification access: {status}");
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "--dock".into());
+    if mode == "--check-notifications" {
+        return check_notifications();
+    }
     if mode == "--restore" {
         return taskbar::restore();
     }
@@ -517,7 +555,7 @@ fn run() -> Result<()> {
     ) {
         return Err(Error::new(
             E_INVALIDARG,
-            "Use --dock, --dock-eco, --restore, --capture, --eco or --baseline",
+            "Use --dock, --dock-eco, --restore, --check-notifications, --capture, --eco or --baseline",
         ));
     }
     let mut live = matches!(mode.as_str(), "--capture" | "--dock");
