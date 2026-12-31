@@ -84,6 +84,14 @@ pub fn tr(key: &str) -> &str {
         "Скрывать дополнительные значки" => {
             ("Hide extra icons", "Masquer les icônes supplémentaires")
         }
+        "Превью окна при наведении" => (
+            "Show window preview on hover",
+            "Afficher un aperçu au survol",
+        ),
+        "Показывать громкость в процентах" => (
+            "Show volume percentage",
+            "Afficher le volume en pourcentage",
+        ),
         "Раскладки клавиатуры" => {
             ("Keyboard layouts", "Dispositions du clavier")
         }

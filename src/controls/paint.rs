@@ -50,10 +50,10 @@ impl Controls {
     ) -> Result<()> {
         let s = &self.devices.state;
         let blue = fill(rt, 0x0879ff, 1.)?;
-        let ink = fill(rt, 0x112532, 1.)?;
-        let dim = fill(rt, 0xf5faff, 0.64)?;
-        let wash = fill(rt, 0xe6f6ff, 0.21)?;
-        let silent = fill(rt, 0xf9fcff, 0.36)?;
+        let ink = fill(rt, 0x212121, 1.)?;
+        let dim = fill(rt, 0xffffff, 0.76)?;
+        let wash = fill(rt, 0xffffff, 0.19)?;
+        let silent = fill(rt, 0xffffff, 0.36)?;
         unsafe {
             for font in [title, small] {
                 font.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;

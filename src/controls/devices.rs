@@ -60,7 +60,7 @@ fn dark() -> Option<bool> {
     (status == ERROR_SUCCESS).then_some(light == 0)
 }
 
-fn endpoint(audio: &IMMDeviceEnumerator) -> Result<IAudioEndpointVolume> {
+pub(crate) fn endpoint(audio: &IMMDeviceEnumerator) -> Result<IAudioEndpointVolume> {
     unsafe {
         audio
             .GetDefaultAudioEndpoint(eRender, eMultimedia)?

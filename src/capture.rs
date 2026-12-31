@@ -129,12 +129,16 @@ impl Capture {
                 result => result?,
             }
             self.acquired = true;
+            // A pointer-only update can arrive before DXGI has any desktop pixels.
+            if info.LastPresentTime == 0 {
+                return Ok(());
+            }
             let frame = resource.unwrap();
             let mut dirty = [RECT::default(); 512];
             let mut moves = [DXGI_OUTDUPL_MOVE_RECT::default(); 342];
             let (mut d, mut m) = (0, 0);
             let bounded = (1..=8192).contains(&info.TotalMetadataBufferSize);
-            if bounded && info.LastPresentTime != 0 {
+            if bounded {
                 self.source.GetFrameDirtyRects(
                     size_of_val(&dirty) as u32,
                     dirty.as_mut_ptr(),
@@ -160,10 +164,9 @@ impl Capture {
                 };
                 let a = target.area;
                 let hits = |r: &RECT| a.overlaps(r.left, r.top, r.right, r.bottom);
-                let damaged = info.LastPresentTime != 0
-                    && (!bounded
-                        || dirty.iter().any(hits)
-                        || moves.iter().any(|r| hits(&r.DestinationRect)));
+                let damaged = !bounded
+                    || dirty.iter().any(hits)
+                    || moves.iter().any(|r| hits(&r.DestinationRect));
                 if damaged || region.previous.is_empty() {
                     region.queue(target, &frame)?;
                 } else {

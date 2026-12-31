@@ -74,6 +74,7 @@ mod paint;
 
 use crate::{apps, render::Renderer};
 use devices::Devices;
+pub(crate) use devices::endpoint;
 use windows::{
     Win32::{
         Foundation::*,

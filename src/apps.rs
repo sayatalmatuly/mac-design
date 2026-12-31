@@ -314,8 +314,8 @@ pub fn icon(path: &str, rt: &ID2D1RenderTarget) -> Result<ID2D1Bitmap> {
                 let gray = (*b as u32 + 5 * (*g as u32) + 2 * (*r as u32)) / 8;
                 let light = ((gray * 6 + *a as u32) / 6).min(*a as u32) as u8;
                 *b = light;
-                *g = light.saturating_sub(light / 40);
-                *r = light.saturating_sub(light / 16);
+                *g = light;
+                *r = light;
             }
             rt.CreateBitmap(
                 size,

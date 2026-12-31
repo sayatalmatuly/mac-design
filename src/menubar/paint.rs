@@ -66,7 +66,9 @@ impl MenuBar {
         for item in [
             Clock, Settings, Search, Language, Mixer, Sound, Bluetooth, Camera, Mic, Display, More,
         ] {
-            if (self.collapsed && matches!(item, Display | Bluetooth | Sound | Mixer))
+            if (self.collapsed
+                && (matches!(item, Display | Bluetooth | Mixer)
+                    || (item == Sound && self.volume.is_none())))
                 || (item == Mic && !self.active.0)
                 || (item == Camera && !self.active.1)
             {
@@ -75,6 +77,7 @@ impl MenuBar {
             let width = match item {
                 Clock => 128.,
                 Settings => 46.,
+                Sound if self.volume.is_some() => 70.,
                 Mic | Camera => 44.,
                 _ => 38.,
             };
@@ -94,18 +97,16 @@ impl MenuBar {
     pub(super) fn draw(&self) -> Result<()> {
         let rt = &self.surface.text;
         let white = fill(rt, 0xffffff, 0.98)?;
-        let shadow = fill(rt, 0x00111d, 0.65)?;
+        let shadow = fill(rt, 0x000000, 0.70)?;
         let hover = fill(rt, 0xffffff, 0.20)?;
-        let tint = fill(rt, 0xd5f4ff, 0.16)?;
+        let tint = fill(rt, 0xffffff, 0.16)?;
         let mic = fill(rt, 0xff9c00, 1.)?;
         let camera = fill(rt, 0x1ab967, 1.)?;
         unsafe {
             rt.BeginDraw();
             rt.Clear(Some(&D2D1_COLOR_F {
-                r: 0.01,
-                g: 0.04,
-                b: 0.07,
-                a: 0.20,
+                a: 0.13,
+                ..Default::default()
             }));
             for s in &self.slots {
                 let x = (s.left + s.right) * 0.5;
@@ -119,21 +120,39 @@ impl MenuBar {
                 if self.hover == Some(s.item) {
                     rt.FillRoundedRectangle(&round(x, 16., s.right - s.left - 2., 26., 7.), &hover);
                 }
-                if let Some((label, font)) = self.label(s.item) {
+                let percentage;
+                let (label, offset) = if s.item == Sound
+                    && let Some((level, muted)) = self.volume
+                {
+                    icon(rt, &shadow, Sound, x - 19., 17., muted);
+                    icon(rt, &white, Sound, x - 19., 16., muted);
+                    percentage = format!("{level}%");
+                    (Some((percentage.as_str(), &self.regular)), 10.)
+                } else {
+                    (self.label(s.item), 0.)
+                };
+                if let Some((label, font)) = label {
                     let text = label.encode_utf16().collect::<Vec<_>>();
                     for (brush, y) in [(&shadow, 17.), (&white, 16.)] {
                         rt.DrawText(
                             &text,
                             font,
-                            &round(x, y, s.right - s.left, 32., 0.).rect,
+                            &round(x + offset, y, s.right - s.left - 2. * offset, 32., 0.).rect,
                             brush,
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             DWRITE_MEASURING_MODE_NATURAL,
                         );
                     }
                 } else {
-                    icon(rt, &shadow, s.item, x, 17., self.collapsed);
-                    icon(rt, &white, s.item, x, 16., self.collapsed);
+                    icon(
+                        rt,
+                        &shadow,
+                        s.item,
+                        x,
+                        17.,
+                        s.item == More && self.collapsed,
+                    );
+                    icon(rt, &white, s.item, x, 16., s.item == More && self.collapsed);
                 }
             }
             rt.EndDraw(None, None)?;
@@ -148,7 +167,7 @@ fn icon(
     item: Item,
     x: f32,
     y: f32,
-    collapsed: bool,
+    marked: bool,
 ) {
     let point = |dx: f32, dy: f32| {
         let mut p = D2D1_ELLIPSE::default().point;
@@ -171,7 +190,7 @@ fn icon(
                 line(0., 4., 4., 0.);
             }
             More => {
-                let d = if collapsed { -1. } else { 1. };
+                let d = if marked { -1. } else { 1. };
                 for dx in [-3., 3.] {
                     line(dx + 2. * d, -5., dx - 3. * d, 0.);
                     line(dx - 3. * d, 0., dx + 2. * d, 5.);
@@ -216,6 +235,9 @@ fn icon(
                 line(4., -5., 6., 0.);
                 dot(-5., 4., 1.8);
                 dot(5., 4., 1.8);
+                if marked {
+                    line(-7., 7., 7., -7.);
+                }
             }
             Mixer => {
                 ring(0., 0., 6.4);

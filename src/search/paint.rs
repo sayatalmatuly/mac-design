@@ -44,8 +44,8 @@ impl Search {
                 f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                 f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             }
-            let dim = fill(rt, 0xe0efff, 0.77)?;
-            let wash = fill(rt, 0xe4f5ff, 0.13)?;
+            let dim = fill(rt, 0xffffff, 0.82)?;
+            let wash = fill(rt, 0xffffff, 0.13)?;
             let accent = fill(rt, 0x3888fc, 0.76)?;
             let highlight = fill(rt, 0x6fbaff, 0.95)?;
             let pill = |x, y, w, h, r, b: &ID2D1SolidColorBrush| {

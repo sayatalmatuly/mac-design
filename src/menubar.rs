@@ -4,6 +4,7 @@ use crate::{
     geometry::Area,
     render::{Renderer, Surface},
 };
+use std::time::{Duration, Instant};
 use windows::{
     Win32::{
         Foundation::*,
@@ -12,7 +13,13 @@ use windows::{
             Direct2D::{Common::*, *},
             DirectWrite::*,
         },
-        System::{Registry::*, SystemInformation::GetLocalTime, Threading::*},
+        Media::Audio::{Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator},
+        System::{
+            Com::{CLSCTX_ALL, CoCreateInstance},
+            Registry::*,
+            SystemInformation::GetLocalTime,
+            Threading::*,
+        },
         UI::{
             Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*,
         },
@@ -276,6 +283,20 @@ pub struct MenuBar {
     clock: String,
     sensors: Option<Sensors>,
     active: (bool, bool),
+    audio: Option<IMMDeviceEnumerator>,
+    speaker: Option<IAudioEndpointVolume>,
+    check_output: Instant,
+    volume: Option<(u8, bool)>,
+}
+
+fn volume(output: &IAudioEndpointVolume) -> Option<(u8, bool)> {
+    unsafe {
+        let level = output.GetMasterVolumeLevelScalar().ok()?;
+        Some((
+            (level * 100.).round() as u8,
+            output.GetMute().ok()?.as_bool(),
+        ))
+    }
 }
 
 fn language(layout: HKL) -> String {
@@ -354,6 +375,10 @@ impl MenuBar {
             clock: String::new(),
             sensors: Sensors::new().ok(),
             active: (false, false),
+            audio: None,
+            speaker: None,
+            check_output: Instant::now(),
+            volume: None,
         })
     }
 
@@ -380,8 +405,23 @@ impl MenuBar {
         Ok(())
     }
 
-    pub fn preferences(&mut self, collapsed: bool) -> Result<()> {
+    fn bind_output(&mut self) {
+        self.speaker = self
+            .audio
+            .as_ref()
+            .and_then(|a| crate::controls::endpoint(a).ok());
+        self.check_output = Instant::now() + Duration::from_secs(2);
+    }
+
+    pub fn preferences(&mut self, collapsed: bool, show_volume: bool) -> Result<()> {
         self.collapsed = collapsed;
+        if show_volume && self.audio.is_none() {
+            self.audio = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok() };
+        } else if !show_volume {
+            self.audio = None;
+        }
+        self.bind_output();
+        self.volume = self.speaker.as_ref().and_then(volume);
         if self.target == unsafe { GetShellWindow() } {
             self.title = crate::locale::tr("Рабочий стол").into();
         }
@@ -419,10 +459,21 @@ impl MenuBar {
                 .as_ref()
                 .and_then(Sensors::change)
                 .unwrap_or(self.active);
-            if dirty || lang != self.language || time != self.clock || active != self.active {
+            // Rebinding the default output is much slower than reading the current volume.
+            if self.audio.is_some() && Instant::now() >= self.check_output {
+                self.bind_output();
+            }
+            let level = self.speaker.as_ref().and_then(volume);
+            if dirty
+                || lang != self.language
+                || time != self.clock
+                || active != self.active
+                || level != self.volume
+            {
                 self.language = lang;
                 self.clock = time;
                 self.active = active;
+                self.volume = level;
                 self.layout()?;
                 self.draw()?;
             }

@@ -23,6 +23,18 @@ float3 sampleAt(float2 p) {
     return backdrop.SampleLevel(linearClamp, p / size + 0.5, 0).rgb;
 }
 
+// DirectComposition blends the real desktop through the face. Keep the bent
+// image at the rim, where a second, straight contour would look like a ghost.
+float4 glass(float3 scene, float mask, float shadow, float rim, float light, float2 opacity, float shade) {
+    float luma = dot(scene, float3(.213, .715, .072));
+    // Compress bright backdrops under white labels without shifting their hue.
+    scene /= 1 + shade * luma * luma * (1 - rim * rim);
+    scene += .035 * (1 - luma) + light;
+    float face = lerp(opacity.x, opacity.y, smoothstep(.4, .85, luma));
+    float alpha = mask * lerp(face, 1, smoothstep(0, .75, rim));
+    return float4(saturate(scene) * alpha, alpha + shadow * (1 - mask));
+}
+
 float4 dock(Vertex v) : SV_TARGET {
     uint w, h;
     backdrop.GetDimensions(w,h);
@@ -47,13 +59,13 @@ float4 dock(Vertex v) : SV_TARGET {
         float a=i*2.399963;
         blur+=backdrop.SampleLevel(linearClamp,uv+float2(cos(a),sin(a))*sqrt(i+0.5)*1.4/extent,0).rgb;
     }
-    c=lerp(c,blur/16,0.87-0.53*edge);
-    c=lerp(c,float3(0.045,0.155,0.21),0.40);
-    c+=(0.15+0.26*abs(normal.y))*exp(-max(0,d)*1.8)+0.055*edge;
-    return float4(saturate(c)*mask,mask+shadow*(1-mask));
+    c=lerp(c,blur/16,.72-.48*edge);
+    float sheen=abs(dot(normal,float2(.48,.877)));
+    float light=(.12+.52*pow(sheen,5))*exp(-max(0,d)*1.6)+.07*edge-.18*edge*(1-edge);
+    return glass(c,mask,shadow,edge,light,float2(.35,.46),.26);
 }
 
-float4 panelGlass(Vertex v, float2 extent, float2 center, float2 halfSize, float radius, float tint, float spread) {
+float4 panelGlass(Vertex v, float2 extent, float2 center, float2 halfSize, float radius, float2 opacity, float spread) {
     float2 p = v.uv * extent;
     float2 local = p-center;
     float2 q = abs(local)-halfSize+radius;
@@ -76,15 +88,14 @@ float4 panelGlass(Vertex v, float2 extent, float2 center, float2 halfSize, float
         float a=i*2.399963;
         blur+=backdrop.SampleLevel(linearClamp,uv+float2(cos(a),sin(a))*sqrt(i+.5)*spread/extent,0).rgb;
     }
-    c=lerp(c,blur/16,.94-.65*rim);
-    c=lerp(c,float3(.04,.115,.16),tint);
+    c=lerp(c,blur/16,.91-.65*rim);
     float sheen=abs(dot(n,float2(.48,.877)));
-    c+=(.1+.57*pow(sheen,5))*exp(-max(0,d)*1.8)+.09*rim-.19*rim*(1-rim);
-    return float4(saturate(c)*mask,mask+shadow*(1-mask));
+    float light=(.1+.57*pow(sheen,5))*exp(-max(0,d)*1.8)+.09*rim-.19*rim*(1-rim);
+    return glass(c,mask,shadow,rim,light,opacity,2.15);
 }
 
 float4 search(Vertex v) : SV_TARGET {
-    return panelGlass(v, float2(668,510), float2(334,255), float2(322,243), 34, .75, 3.4);
+    return panelGlass(v, float2(668,510), float2(334,255), float2(322,243), 34, float2(.77,.86), 3.4);
 }
 
 float4 controls(Vertex v) : SV_TARGET {
@@ -111,7 +122,7 @@ float4 controls(Vertex v) : SV_TARGET {
         halfSize = float2(80,12);
         radius = 12;
     }
-    return panelGlass(v, extent, center, halfSize, radius, .49, 1.65);
+    return panelGlass(v, extent, center, halfSize, radius, float2(.55,.78), 1.4);
 }
 
 float4 ps(Vertex v) : SV_TARGET {
@@ -138,17 +149,15 @@ float4 ps(Vertex v) : SV_TARGET {
         blur += sampleAt(q + float2(cos(angle), sin(angle)) * sqrt(i + 0.5) * 1.15);
     }
     color = lerp(color, blur / 16, 0.85 - 0.56 * rim);
-    float shade = smoothstep(-24, -8, p.x) * smoothstep(26, 12, abs(p.y));
-    color = lerp(color, float3(0.035, 0.102, 0.142), 0.32 + 0.26 * shade);
     float light = dot(n, float2(-0.52, -0.854));
-    color += (0.08 + 0.61 * pow(abs(light), 4)) * exp(-max(0, d) * 1.7);
-    color += 0.10 * saturate(light) * rim - 0.11 * rim * (1 - rim);
+    float glint = (0.08 + 0.61 * pow(abs(light), 4)) * exp(-max(0, d) * 1.7);
+    glint += 0.10 * saturate(light) * rim - 0.11 * rim * (1 - rim);
+    float4 face = glass(color, mask, shadow, rim, glint, float2(.55,.78), 2.15);
 
     // Original aperture mark, drawn in logical pixels.
     float2 b = p + float2(38, 0);
     float disc = smoothstep(18.5, 17.5, length(b));
     float orbit = abs(length(b) - 8.5);
     float mark = max(smoothstep(1.45, 0.45, orbit), smoothstep(4.6, 3.6, length(b - float2(3, -3))));
-    color = lerp(color, lerp(float3(0.96, 0.99, 1), float3(0.03, 0.42, 0.95), mark), disc);
-    return float4(saturate(color) * mask, mask + shadow * (1 - mask));
+    return lerp(face, lerp(float4(1, 1, 1, 1), float4(0.03, 0.42, 0.95, 1), mark), disc);
 }

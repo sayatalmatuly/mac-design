@@ -366,6 +366,11 @@ impl Settings {
                 self.p.collapsed = !self.p.collapsed;
                 self.changed = true;
             }
+            "previews" => self.p.previews = !self.p.previews,
+            "volume" => {
+                self.p.volume = !self.p.volume;
+                self.changed = true;
+            }
             "key" => {
                 if self.hotkey {
                     unsafe {
@@ -492,9 +497,11 @@ impl Settings {
             let headphones = (self.nav.page == 9).then(airpods);
             rt.BeginDraw();
             rt.Clear(None);
-            pill(0., 0., 740., 621., 16., 0x272727);
-            pill(0., 0., 232., 621., 16., 0x1d2427);
-            pill(210., 0., 22., 621., 0., 0x1d2427);
+            brush.SetOpacity(0.80);
+            pill(0., 0., 740., 621., 16., 0x161616);
+            brush.SetOpacity(1.);
+            pill(232., 0., 508., 621., 16., 0x272727);
+            pill(232., 0., 16., 621., 0., 0x272727);
             for (i, c) in [0xff655e, 0xffbd39, 0x6bd34b].into_iter().enumerate() {
                 pill(19. + 23. * i as f32, 19., 14., 14., 7., c);
             }
@@ -504,7 +511,7 @@ impl Settings {
                 212.,
                 28.,
                 14.,
-                if self.focus { 0x43566a } else { 0x313a3e },
+                if self.focus { 0x515151 } else { 0x373737 },
             );
             text("\u{e721}", 15., 57., 24., 28., &glyph, 0xaaaaaa);
             let input = if self.focus {
@@ -577,6 +584,8 @@ impl Settings {
                     "resume" => Some(self.p.reopen),
                     "glass" => Some(live),
                     "icons" => Some(self.p.collapsed),
+                    "volume" => Some(self.p.volume),
+                    "previews" => Some(self.p.previews),
                     "hide" => r.dock.as_ref().map(|d| d.auto_hide),
                     "key" => Some(self.hotkey),
                     _ => None,
@@ -649,10 +658,12 @@ const ROWS: [&[(&str, &str)]; 10] = [
     ],
     &[
         ("Скрывать Dock автоматически", "hide"),
+        ("Превью окна при наведении", "previews"),
         ("Рабочий стол", "ms-settings:personalization-background"),
     ],
     &[
         ("Скрывать дополнительные значки", "icons"),
+        ("Показывать громкость в процентах", "volume"),
         ("Раскладки клавиатуры", "ms-settings:regionlanguage"),
     ],
     &[

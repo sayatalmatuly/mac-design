@@ -598,11 +598,23 @@ fn rim_refracts_a_stripe_after_present() -> Result<()> {
             None,
         )?;
         let r = Renderer::new(hwnd, Area::capsule(1920, 96), 96, None)?;
-        let mut bg = vec![0xff112635u32; 164 * 88];
+        let mut bg = vec![0xff808080u32; 164 * 88];
         r.gpu
             .context
             .UpdateSubresource(&r.background, 0, None, bg.as_ptr().cast(), 656, 0);
-        r.draw(false)?;
+        r.paint("Test")?;
+        let neutral = r.snapshot(w!("target/neutral.png"))?;
+        let center = 4 * (164 * 24 + 82);
+        let [b, g, red, alpha] = neutral[center..center + 4] else {
+            unreachable!()
+        };
+        assert!(
+            b.max(g).max(red) - b.min(g).min(red) <= 1,
+            "gray acquired a tint: {b} {g} {red}"
+        );
+        assert!((1..=220).contains(&alpha), "glass opacity: {alpha}");
+        r.surface.present()?;
+        bg.fill(0xff112635);
         for y in 0..88 {
             for x in 0..164 {
                 if (18..25).contains(&y)

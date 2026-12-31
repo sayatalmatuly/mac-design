@@ -29,6 +29,7 @@ use windows::{
         Foundation::*,
         Graphics::{
             Direct2D::{Common::*, *},
+            Dwm::*,
             Gdi::*,
         },
         UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
@@ -43,6 +44,7 @@ pub struct Dock {
     slot: f32,
     pub scale: f32,
     hover: Option<f32>,
+    preview: Option<Preview>,
     pressed: Option<usize>,
     pub auto_hide: bool,
     pub area: Area,
@@ -103,6 +105,7 @@ impl Dock {
             scale,
             pressed: None,
             hover: None,
+            preview: None,
             area: Area {
                 x: 0,
                 y: 0,
@@ -171,10 +174,9 @@ impl Dock {
     }
 
     pub fn paint(&self, rt: &ID2D1RenderTarget, white: &ID2D1SolidColorBrush) -> Result<()> {
-        let base = fill(rt, 0x112432, 0.45)?;
-        let tint = fill(rt, 0xd5efff, 0.21)?;
-        let edge = fill(rt, 0xe6faff, 0.38)?;
-        let shadow = fill(rt, 0x001522, 0.35)?;
+        let tint = fill(rt, 0xffffff, 0.16)?;
+        let edge = fill(rt, 0xffffff, 0.33)?;
+        let shadow = fill(rt, 0x000000, 0.32)?;
         let tile = |cx: f32, cy: f32, size: f32| {
             let r = size / 2.;
             D2D1_ROUNDED_RECT {
@@ -223,7 +225,6 @@ impl Dock {
                 let shape = tile(cx, cy, size);
                 if !trash {
                     rt.FillRoundedRectangle(&tile(cx, cy + 2., size), &shadow);
-                    rt.FillRoundedRectangle(&shape, &base);
                     rt.FillRoundedRectangle(&shape, &tint);
                     rt.DrawRoundedRectangle(&shape, &edge, 0.85, None);
                 }
@@ -277,6 +278,13 @@ impl Dock {
             return true;
         }
         let next = self.inside(x, y).then_some(x);
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|p| next.and_then(|x| self.window_at(x)) != Some(p.source))
+        {
+            self.preview = None;
+        }
         if next == self.hover {
             return false;
         }
@@ -286,6 +294,28 @@ impl Dock {
             self.clip(hwnd);
         }
         true
+    }
+
+    fn window_at(&self, x: f32) -> Option<HWND> {
+        let index = hit(x, self.apps.len(), self.slot)?;
+        self.apps.get(index)?.windows.first().copied()
+    }
+
+    pub fn preview(&mut self, enabled: bool, live: bool) {
+        let Some(x) = self.hover.filter(|_| enabled && self.pressed.is_none()) else {
+            self.preview = None;
+            return;
+        };
+        if self.preview.is_some() {
+            return;
+        }
+        if let Some(source) = self.window_at(x) {
+            let center = self.area.x + (x * self.scale) as i32;
+            match Preview::show(source, center, self.area.y, self.scale, live) {
+                Ok(p) => self.preview = Some(p),
+                Err(e) => eprintln!("Preview unavailable: {e}"),
+            }
+        }
     }
 
     pub fn clip(&self, hwnd: HWND) {
@@ -307,6 +337,7 @@ impl Dock {
     }
 
     pub fn press(&mut self, hwnd: HWND, x: f32) {
+        self.preview = None;
         self.pressed = hit(x, self.apps.len(), self.slot);
         if self.pressed.is_some() {
             unsafe {
@@ -344,6 +375,7 @@ impl Dock {
     }
 
     pub fn menu(&mut self, hwnd: HWND, x: f32, live: &mut bool) -> Result<bool> {
+        self.preview = None;
         let i = hit(x, self.apps.len(), self.slot);
         let app = i.and_then(|idx| self.apps.get(idx));
         let recent = app.map(apps::recent).unwrap_or_default();
@@ -446,9 +478,113 @@ impl Dock {
     }
 }
 
+fn preview_size(source: SIZE, scale: f32) -> Option<(i32, i32)> {
+    if source.cx <= 0 || source.cy <= 0 {
+        return None;
+    }
+    let ratio = (272. * scale / source.cx as f32)
+        .min(180. * scale / source.cy as f32)
+        .min(1.);
+    let fit = |n: i32| (n as f32 * ratio).round().max(1.) as i32;
+    Some((fit(source.cx), fit(source.cy)))
+}
+
+struct Preview {
+    hwnd: HWND,
+    source: HWND,
+    thumbnail: isize,
+}
+
+impl Preview {
+    fn show(source: HWND, x: i32, bottom: i32, scale: f32, live: bool) -> Result<Self> {
+        unsafe {
+            let mut affinity = 0;
+            if GetWindowDisplayAffinity(source, &mut affinity).is_ok() && affinity != 0 {
+                return Err(Error::new(E_ACCESSDENIED, "Protected window"));
+            }
+            let hwnd = CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                windows::core::w!("STATIC"),
+                windows::core::w!("glasshell.preview"),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )?;
+            let mut preview = Self {
+                hwnd,
+                source,
+                thumbnail: 0,
+            };
+            if live {
+                SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)?;
+            }
+            preview.thumbnail = DwmRegisterThumbnail(hwnd, source)?;
+            let source_size = DwmQueryThumbnailSourceSize(preview.thumbnail)?;
+            let (w, h) = preview_size(source_size, scale)
+                .ok_or_else(|| Error::new(E_FAIL, "Empty preview"))?;
+            let left = (x - w / 2).clamp(0, (GetSystemMetrics(SM_CXSCREEN) - w).max(0));
+            SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                left,
+                bottom - h - 4,
+                w,
+                h,
+                SWP_NOACTIVATE,
+            )?;
+            DwmUpdateThumbnailProperties(
+                preview.thumbnail,
+                &DWM_THUMBNAIL_PROPERTIES {
+                    dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION,
+                    fVisible: true.into(),
+                    rcDestination: RECT {
+                        right: w,
+                        bottom: h,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )?;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&DWMWCP_ROUND as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            );
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            Ok(preview)
+        }
+    }
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        unsafe {
+            if self.thumbnail != 0 {
+                let _ = DwmUnregisterThumbnail(self.thumbnail);
+            }
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_fits_source_and_screen() {
+        let source = SIZE { cx: 1920, cy: 1080 };
+        assert_eq!(preview_size(source, 1.), Some((272, 153)));
+        assert_eq!(preview_size(SIZE { cx: 400, cy: 800 }, 1.), Some((90, 180)));
+        assert_eq!(preview_size(SIZE { cx: 100, cy: 60 }, 2.), Some((100, 60)));
+        assert_eq!(preview_size(SIZE::default(), 1.), None);
+    }
     #[test]
     fn dock_height_tracks_desktop_reference() {
         assert_eq!((82. * scale(1280, 719)).round(), 55.);

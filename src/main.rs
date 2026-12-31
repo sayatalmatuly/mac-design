@@ -19,7 +19,12 @@ use windows::{
     Win32::{
         Foundation::*,
         System::{Com::*, LibraryLoader::*},
-        UI::{HiDpi::*, WindowsAndMessaging::*},
+        UI::{
+            Controls::{WM_MOUSEHOVER, WM_MOUSELEAVE},
+            HiDpi::*,
+            Input::KeyboardAndMouse::{TME_HOVER, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
+            WindowsAndMessaging::*,
+        },
     },
     core::{Error, Result, w},
 };
@@ -127,7 +132,7 @@ fn session(
             None
         };
         if let Some(m) = &mut menu {
-            m.preferences(settings.p.collapsed)?;
+            m.preferences(settings.p.collapsed, settings.p.volume)?;
         }
         let mut sheet = None;
         if settings.open {
@@ -146,6 +151,9 @@ fn session(
         loop {
             if refresh {
                 drop(capture.take());
+                if let Some(d) = &mut renderer.dock {
+                    d.preview(false, *live);
+                }
                 full = fullscreen();
                 if full {
                     panel = None;
@@ -243,7 +251,7 @@ fn session(
                         if settings.changed {
                             settings.changed = false;
                             if let Some(m) = &mut menu {
-                                m.preferences(settings.p.collapsed)?;
+                                m.preferences(settings.p.collapsed, settings.p.volume)?;
                             }
                         }
                     } else {
@@ -392,18 +400,31 @@ fn session(
                         }
                     }
                 }
-                WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP
-                    if renderer.dock.is_some() =>
+                WM_MOUSEMOVE | WM_MOUSEHOVER | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP
+                | WM_RBUTTONUP
+                    if msg.hwnd == hwnd && renderer.dock.is_some() =>
                 {
                     let d = renderer.dock.as_mut().unwrap();
                     let x = (msg.lParam.0 as i16) as f32 / d.scale;
                     let y = ((msg.lParam.0 >> 16) as i16) as f32 / d.scale;
                     match msg.message {
                         WM_MOUSEMOVE => {
+                            if settings.p.previews && !hidden && panel.is_none() {
+                                let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                                    dwFlags: TME_HOVER | TME_LEAVE,
+                                    hwndTrack: hwnd,
+                                    dwHoverTime: 400,
+                                });
+                            }
                             if d.hover(hwnd, x, y) {
                                 renderer.draw(*live)?;
                             }
                         }
+                        WM_MOUSEHOVER => {
+                            d.preview(settings.p.previews && !hidden && panel.is_none(), *live)
+                        }
+                        WM_MOUSELEAVE => d.preview(false, *live),
                         WM_LBUTTONDOWN => d.press(hwnd, x),
                         _ => {
                             let before = *live;

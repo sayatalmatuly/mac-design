@@ -20,6 +20,8 @@ pub struct Prefs {
     pub language: usize,
     pub eco: bool,
     pub collapsed: bool,
+    pub volume: bool,
+    pub previews: bool,
     pub no_hotkey: bool,
     pub reopen: bool,
     pub resume: Option<usize>,
@@ -33,6 +35,8 @@ impl Prefs {
                 "language" => p.language = CODES.iter().position(|s| *s == value).unwrap_or(0),
                 "eco" => p.eco = value == "1",
                 "collapsed" => p.collapsed = value == "1",
+                "volume" => p.volume = value == "1",
+                "previews" => p.previews = value == "1",
                 "no_hotkey" => p.no_hotkey = value == "1",
                 "reopen" => p.reopen = value == "1",
                 "resume" => p.resume = value.parse().ok().filter(|i| *i < NAMES.len()),
@@ -47,10 +51,12 @@ impl Prefs {
 
     fn encode(self) -> String {
         let mut s = format!(
-            "language={}\neco={}\ncollapsed={}\nno_hotkey={}\nreopen={}\n",
+            "language={}\neco={}\ncollapsed={}\nvolume={}\npreviews={}\nno_hotkey={}\nreopen={}\n",
             CODES[self.language],
             self.eco as u8,
             self.collapsed as u8,
+            self.volume as u8,
+            self.previews as u8,
             self.no_hotkey as u8,
             self.reopen as u8
         );
@@ -141,6 +147,8 @@ mod tests {
             language: 2,
             eco: true,
             collapsed: true,
+            volume: true,
+            previews: true,
             no_hotkey: true,
             reopen: true,
             resume: Some(9),
@@ -152,6 +160,12 @@ mod tests {
         );
         assert_eq!(Prefs::parse("resume=2").resume, None);
         assert_eq!(Prefs::parse("reopen=1\nresume=10").resume, None);
+    }
+
+    #[test]
+    fn volume_indicator_is_opt_in() {
+        assert!(!Prefs::parse("language=fr").volume);
+        assert!(Prefs::parse("volume=1").volume);
     }
 
     #[test]
