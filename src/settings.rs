@@ -1,3 +1,4 @@
+mod battery;
 mod model;
 use crate::{dock::fill, locale::tr, render::Surface, *};
 use model::*;
@@ -16,6 +17,7 @@ use windows::{
 pub const OPEN: u32 = WM_APP + 12;
 const CLOSE: u32 = OPEN + 1;
 const NOTIFICATIONS: usize = 6;
+const AIRPODS: usize = 9;
 
 fn notifications() -> Result<Summary> {
     use windows::UI::Notifications::{Management::*, NotificationKinds};
@@ -120,6 +122,9 @@ pub struct Settings {
     zoom: bool,
     error: &'static str,
     summary: Option<Summary>,
+    scan: Option<battery::Scan>,
+    reading: Option<battery::Reading>,
+    ble_status: &'static str,
 }
 impl Drop for Settings {
     fn drop(&mut self) {
@@ -190,6 +195,9 @@ impl Settings {
             zoom: false,
             error: "",
             summary: None,
+            scan: None,
+            reading: None,
+            ble_status: "",
         })
     }
     pub fn visibility(&self, on: bool) {
@@ -243,14 +251,44 @@ impl Settings {
                 self.save();
             }
             self.open = true;
-            self.refresh_notifications();
+            self.refresh_page();
             self.paint(&surface, r, live, true)?;
             self.raise();
             println!("Settings ready: {w}x{h}");
             Ok(surface)
         }
     }
-    fn refresh_notifications(&mut self) {
+    pub fn poll_battery(&mut self) -> bool {
+        let Some(scan) = &self.scan else { return false };
+        match scan.poll() {
+            Ok((reading, done)) => {
+                if !done && self.reading == reading {
+                    return false;
+                }
+                self.reading = reading;
+                if done {
+                    self.scan = None;
+                    self.ble_status = "Сигнал AirPods не найден";
+                }
+            }
+            Err(_) => {
+                self.scan = None;
+                self.ble_status = "Bluetooth LE недоступен";
+            }
+        }
+        true
+    }
+    fn refresh_page(&mut self) {
+        self.scan = None;
+        self.reading = None;
+        if self.nav.page == AIRPODS {
+            self.scan = battery::Scan::start().ok();
+            self.ble_status = if self.scan.is_some() {
+                "Поиск 20 с · Откройте кейс рядом с ПК"
+            } else {
+                "Bluetooth LE недоступен"
+            };
+        }
         self.summary = if self.nav.page == NOTIFICATIONS {
             notifications().ok()
         } else {
@@ -277,6 +315,8 @@ impl Settings {
                     self.visibility(false);
                     self.open = false;
                     self.summary = None;
+                    self.scan = None;
+                    self.reading = None;
                     if self.p.reopen {
                         self.save();
                     }
@@ -359,7 +399,7 @@ impl Settings {
                 }
             }
             if self.nav.page != old {
-                self.refresh_notifications();
+                self.refresh_page();
                 if self.p.reopen {
                     self.save();
                 }
@@ -419,7 +459,7 @@ impl Settings {
                 self.p.no_hotkey = !self.hotkey;
             }
             "refresh" => {
-                self.refresh_notifications();
+                self.refresh_page();
                 return Ok(());
             }
             "voice" | "center" => unsafe {
@@ -532,7 +572,7 @@ impl Settings {
                     0xffffff,
                 )
             };
-            let headphones = (self.nav.page == 9).then(airpods);
+            let headphones = (self.nav.page == AIRPODS).then(airpods);
             rt.BeginDraw();
             rt.Clear(None);
             brush.SetOpacity(0.80);
@@ -607,7 +647,45 @@ impl Settings {
                     Ok(None) => tr("Не обнаружены"),
                     Err(_) => tr("Недоступно"),
                 };
-                text(status, 258., 305., 456., 32., &hint, white);
+                text(status, 258., 336., 456., 28., &hint, 0xbababa);
+                pill(252., 392., 468., 155., 14., 0x2e2e2e);
+                if let Some((model, levels)) = self.reading {
+                    text(
+                        &format!("{} · {model}", tr("Рядом по BLE")),
+                        258.,
+                        402.,
+                        456.,
+                        26.,
+                        &hint,
+                        white,
+                    );
+                    for (i, label) in ["Левый", "Правый", "Кейс"].iter().enumerate()
+                    {
+                        let x = 260. + 152. * i as f32;
+                        let level = levels[i];
+                        let value = if level <= 10 {
+                            format!("{}%", level * 10)
+                        } else {
+                            "—".into()
+                        };
+                        text(tr(label), x, 435., 148., 24., &hint, 0xbababa);
+                        text(&value, x, 460., 148., 32., &title, white);
+                        pill(x + 24., 507., 100., 6., 3., 0x48484a);
+                        if (1..=10).contains(&level) {
+                            pill(
+                                x + 24.,
+                                507.,
+                                level as f32 * 10.,
+                                6.,
+                                3.,
+                                if level <= 2 { 0xff655e } else { 0x48d878 },
+                            );
+                        }
+                    }
+                } else {
+                    text(tr("Заряд AirPods"), 258., 425., 456., 36., &title, white);
+                    text(tr(self.ble_status), 258., 466., 456., 28., &hint, 0xbababa);
+                }
             }
             let rows = ROWS[page];
             pill(252., 221., 468., 37. * rows.len() as f32, 13., 0x2e2e2e);
@@ -759,6 +837,7 @@ const ROWS: [&[(&str, &str)]; 10] = [
     &[
         ("Bluetooth", "ms-settings:bluetooth"),
         ("Аудиовыход Windows", "ms-settings:sound"),
+        ("Повторить поиск BLE", "refresh"),
     ],
 ];
 const DESC: [&str; 10] = [

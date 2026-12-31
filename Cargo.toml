@@ -9,6 +9,7 @@ windows = { version = "0.62.2", features = [
     "Storage_Search",
     "Storage_Streams",
     "Devices_Radios",
+    "Devices_Bluetooth_Advertisement",
     "Media_Control",
     "UI_Notifications_Management",
     "Win32_Devices_Display",

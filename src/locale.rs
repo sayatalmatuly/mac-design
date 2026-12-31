@@ -103,6 +103,22 @@ pub fn tr(key: &str) -> &str {
         "Доступ к микрофону" => ("Microphone access", "Accès au microphone"),
         "Распознавание речи" => ("Speech recognition", "Reconnaissance vocale"),
         "Уведомления Windows" => ("Windows notifications", "Notifications Windows"),
+        "Левый" => ("Left", "Gauche"),
+        "Правый" => ("Right", "Droit"),
+        "Кейс" => ("Case", "Boîtier"),
+        "Рядом по BLE" => ("Nearby via BLE", "À proximité via BLE"),
+        "Заряд AirPods" => ("AirPods battery", "Batterie des AirPods"),
+        "Поиск 20 с · Откройте кейс рядом с ПК" => (
+            "Scanning for 20 s · Open the case near your PC",
+            "Recherche de 20 s · Ouvrez le boîtier près du PC",
+        ),
+        "Сигнал AirPods не найден" => {
+            ("No AirPods signal found", "Aucun signal AirPods détecté")
+        }
+        "Bluetooth LE недоступен" => {
+            ("Bluetooth LE unavailable", "Bluetooth LE indisponible")
+        }
+        "Повторить поиск BLE" => ("Scan again via BLE", "Relancer la recherche BLE"),
         "Центр уведомлений" => ("Notification center", "Centre de notifications"),
         "Обновить сводку" => ("Refresh summary", "Actualiser le résumé"),
         "Всего уведомлений" => ("Total notifications", "Total des notifications"),

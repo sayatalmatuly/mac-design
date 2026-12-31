@@ -351,6 +351,11 @@ fn session(
                     }
                 }
                 WM_TIMER => {
+                    if let Some(s) = &sheet
+                        && settings.poll_battery()
+                    {
+                        settings.paint(s, &renderer, *live, true)?;
+                    }
                     if let Some(child) = watch
                         && let Some(status) = child.try_wait()?
                     {
