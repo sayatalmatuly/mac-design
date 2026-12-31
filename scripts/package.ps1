@@ -12,6 +12,9 @@ $package = "$root\target\glasshell.msix"
 New-Item -ItemType Directory -Force -Path $layout | Out-Null
 Copy-Item "$root\packaging\AppxManifest.xml","$root\packaging\Logo*.png","$root\target\release\glasshell.exe" $layout
 $files = 'AppxManifest.xml','glasshell.exe','Logo44.png','Logo50.png','Logo150.png'
-if (Compare-Object $files (Get-ChildItem $layout -Force).Name) { throw "Unexpected files in $layout" }
-& $sdk.FullName pack /d $layout /p $package /o
+$map = "$root\target\msix-files.txt"
+# Windows writes package metadata into registered layouts. Only ship our files.
+@('[Files]'; foreach ($file in $files) { '"{0}\{1}" "{1}"' -f $layout,$file }) |
+    Set-Content -Encoding Unicode $map
+& $sdk.FullName pack /f $map /p $package /o
 if ($LASTEXITCODE) { throw 'MSIX validation or packaging failed' }

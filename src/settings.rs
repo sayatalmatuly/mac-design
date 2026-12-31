@@ -15,6 +15,25 @@ use windows::{
 };
 pub const OPEN: u32 = WM_APP + 12;
 const CLOSE: u32 = OPEN + 1;
+const NOTIFICATIONS: usize = 6;
+
+fn notifications() -> Result<Summary> {
+    use windows::UI::Notifications::{Management::*, NotificationKinds};
+    let listener = UserNotificationListener::Current()?;
+    if listener.GetAccessStatus()? != UserNotificationListenerAccessStatus::Allowed {
+        return Err(Error::from_hresult(E_ACCESSDENIED));
+    }
+    let items = listener
+        .GetNotificationsAsync(NotificationKinds::Toast)?
+        .join()?;
+    Ok(group_notifications(items.into_iter().map(|item| {
+        item.AppInfo()
+            .and_then(|app| app.DisplayInfo())
+            .and_then(|info| info.DisplayName())
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_else(|_| tr("Другие").into())
+    })))
+}
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 fn airpods() -> Result<Option<String>> {
     use windows::Win32::{
@@ -100,6 +119,7 @@ pub struct Settings {
     scale: f32,
     zoom: bool,
     error: &'static str,
+    summary: Option<Summary>,
 }
 impl Drop for Settings {
     fn drop(&mut self) {
@@ -169,6 +189,7 @@ impl Settings {
             scale: 1.,
             zoom: false,
             error: "",
+            summary: None,
         })
     }
     pub fn visibility(&self, on: bool) {
@@ -222,11 +243,19 @@ impl Settings {
                 self.save();
             }
             self.open = true;
+            self.refresh_notifications();
             self.paint(&surface, r, live, true)?;
             self.raise();
             println!("Settings ready: {w}x{h}");
             Ok(surface)
         }
+    }
+    fn refresh_notifications(&mut self) {
+        self.summary = if self.nav.page == NOTIFICATIONS {
+            notifications().ok()
+        } else {
+            None
+        };
     }
     fn pages(&self) -> Vec<(usize, i32)> {
         pages(&self.query, |i| tr(NAMES[i]))
@@ -247,6 +276,7 @@ impl Settings {
                 CLOSE | WM_CLOSE => {
                     self.visibility(false);
                     self.open = false;
+                    self.summary = None;
                     if self.p.reopen {
                         self.save();
                     }
@@ -328,8 +358,11 @@ impl Settings {
                     return Ok(false);
                 }
             }
-            if self.nav.page != old && self.p.reopen {
-                self.save();
+            if self.nav.page != old {
+                self.refresh_notifications();
+                if self.p.reopen {
+                    self.save();
+                }
             }
             self.paint(surface, r, *live, false)?;
             Ok(false)
@@ -385,9 +418,14 @@ impl Settings {
                 }
                 self.p.no_hotkey = !self.hotkey;
             }
-            "voice" => unsafe {
+            "refresh" => {
+                self.refresh_notifications();
+                return Ok(());
+            }
+            "voice" | "center" => unsafe {
+                let key = if id == "voice" { VK_H } else { VK_N };
                 let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
-                for (key, flags) in [(VK_LWIN, 0), (VK_H, 0), (VK_H, 2), (VK_LWIN, 2)] {
+                for (key, flags) in [(VK_LWIN, 0), (key, 0), (key, 2), (VK_LWIN, 2)] {
                     keybd_event(key.0 as u8, 0, KEYBD_EVENT_FLAGS(flags), 0);
                 }
                 return Ok(());
@@ -605,6 +643,8 @@ impl Settings {
                         match id {
                             "lang" => LANGUAGES[self.p.language],
                             "version" => env!("CARGO_PKG_VERSION"),
+                            "center" => "Win + N",
+                            "refresh" => "↻",
                             "run" => tr("Недоступно"),
                             _ => "↗",
                         },
@@ -614,6 +654,37 @@ impl Settings {
                         37.,
                         &right,
                         white,
+                    );
+                }
+            }
+            if page == NOTIFICATIONS {
+                if let Some((total, groups)) = &self.summary {
+                    text(
+                        &format!("{} · {total}", tr("Всего уведомлений")),
+                        262.,
+                        344.,
+                        430.,
+                        32.,
+                        &body,
+                        white,
+                    );
+                    if !groups.is_empty() {
+                        pill(252., 381., 468., 37. * groups.len() as f32, 13., 0x2e2e2e);
+                    }
+                    for (i, (app, count)) in groups.iter().enumerate() {
+                        let y = 381. + 37. * i as f32;
+                        text(app, 262., y, 368., 37., &body, white);
+                        text(&count.to_string(), 636., y, 68., 37., &right, 0x89caff);
+                    }
+                } else {
+                    text(
+                        tr("Сводка недоступна. Проверьте запуск из пакета и доступ."),
+                        256.,
+                        392.,
+                        460.,
+                        30.,
+                        &hint,
+                        0xbababa,
                     );
                 }
             }
@@ -675,7 +746,11 @@ const ROWS: [&[(&str, &str)]; 10] = [
         ("Доступ к микрофону", "ms-settings:privacy-microphone"),
         ("Распознавание речи", "ms-settings:speech"),
     ],
-    &[("Уведомления Windows", "ms-settings:notifications")],
+    &[
+        ("Центр уведомлений", "center"),
+        ("Уведомления Windows", "ms-settings:notifications"),
+        ("Обновить сводку", "refresh"),
+    ],
     &[
         ("Обмен с устройствами", "ms-settings:crossdevice"),
         ("Связь с телефоном", "ms-settings:mobile-devices"),

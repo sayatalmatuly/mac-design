@@ -138,6 +138,31 @@ pub fn row(x: i32, y: i32, count: usize) -> Option<usize> {
     let i = ((y - 221) / 37) as usize;
     (i < count).then_some(i)
 }
+
+pub type Summary = (usize, Vec<(String, usize)>);
+
+pub fn group_notifications(names: impl IntoIterator<Item = String>) -> Summary {
+    let mut counts = std::collections::BTreeMap::new();
+    let mut total = 0;
+    for name in names {
+        *counts.entry(name).or_default() += 1;
+        total += 1;
+    }
+    let mut groups: Vec<_> = counts.into_iter().collect();
+    groups.sort_by_key(|item| std::cmp::Reverse(item.1));
+    groups.truncate(5);
+    (total, groups)
+}
+
+#[test]
+fn notification_groups_keep_total_and_rank_ties_by_name() {
+    let summary = group_notifications(["B", "C", "A", "B", "D", "E", "F"].map(String::from));
+    assert_eq!(summary.0, 7);
+    assert_eq!(summary.1.len(), 5);
+    assert_eq!(summary.1[0], ("B".into(), 2));
+    assert_eq!(summary.1[1], ("A".into(), 1));
+    assert!(group_notifications([]).1.is_empty());
+}
 #[cfg(test)]
 mod tests {
     use super::*;

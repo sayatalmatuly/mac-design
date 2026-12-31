@@ -103,6 +103,16 @@ pub fn tr(key: &str) -> &str {
         "Доступ к микрофону" => ("Microphone access", "Accès au microphone"),
         "Распознавание речи" => ("Speech recognition", "Reconnaissance vocale"),
         "Уведомления Windows" => ("Windows notifications", "Notifications Windows"),
+        "Центр уведомлений" => ("Notification center", "Centre de notifications"),
+        "Обновить сводку" => ("Refresh summary", "Actualiser le résumé"),
+        "Всего уведомлений" => ("Total notifications", "Total des notifications"),
+        "Другие" => ("Other", "Autres"),
+        "Сводка недоступна. Проверьте запуск из пакета и доступ." => {
+            (
+                "Summary unavailable. Check package activation and permissions.",
+                "Résumé indisponible. Vérifiez le lancement du paquet et les autorisations.",
+            )
+        }
         "Обмен с устройствами" => ("Nearby sharing", "Partage de proximité"),
         "Связь с телефоном" => ("Phone Link", "Mobile connecté"),
         "Версия" => ("Version", "Version"),
