@@ -44,7 +44,7 @@ unsafe extern "system" fn window(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM)
             WM_LBUTTONUP => {
                 let _ = PostMessageW(Some(hwnd), WM_APP, w, l);
             }
-            WM_SETTINGCHANGE if w.0 == SPI_SETWORKAREA.0 as usize => {}
+            WM_SETTINGCHANGE if w.0 != SPI_SETDESKWALLPAPER.0 as usize => {}
             WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
                 let _ = PostMessageW(
                     Some(hwnd),
@@ -95,8 +95,9 @@ fn session(
     unsafe {
         let dpi = GetDpiForWindow(hwnd);
         let width = GetSystemMetrics(SM_CXSCREEN);
+        let height = GetSystemMetrics(SM_CYSCREEN);
         let dock = if mode.starts_with("--dock") {
-            Some(dock::Dock::new(width, GetSystemMetrics(SM_CYSCREEN))?)
+            Some(dock::Dock::new(width, height)?)
         } else {
             None
         };
@@ -231,18 +232,19 @@ fn session(
             } else if GetMessageW(&mut msg, None, 0, 0).0 == -1 {
                 return Err(Error::from_thread());
             }
+            let mut dock_dirty = false;
             match msg.message {
                 WM_QUIT => break,
                 settings::OPEN if !full && menu.is_some() => {
-                    panel = None;
-                    refresh = true;
+                    refresh = panel.take().is_some();
                     if msg.wParam.0 == 1 {
                         settings.about();
                     }
-                    if sheet.is_none() {
-                        sheet = Some(settings.show(&renderer, *live)?);
-                    } else {
+                    if let Some(s) = &sheet {
+                        settings.paint(s, &renderer, *live, false)?;
                         settings.raise();
+                    } else {
+                        sheet = Some(settings.show(&renderer, *live)?);
                     }
                 }
                 _ if msg.hwnd == settings.hwnd && !msg.hwnd.is_invalid() => {
@@ -266,7 +268,25 @@ fn session(
                     *live = !*live;
                     refresh = true;
                 }
+                settings::RESIZE if sheet.is_some() && !full => {
+                    drop(sheet.take());
+                    sheet = Some(settings.show(&renderer, *live)?);
+                }
+                m if m == WM_APP + 1 && msg.wParam.0 == WM_SETTINGCHANGE as usize => {
+                    if !*live && mode != "--baseline" {
+                        renderer.wallpaper()?;
+                        if let Some(p) = &panel {
+                            p.wallpaper()?;
+                        }
+                    }
+                }
                 m if m == WM_APP + 1 => {
+                    if width == GetSystemMetrics(SM_CXSCREEN)
+                        && height == GetSystemMetrics(SM_CYSCREEN)
+                        && dpi == GetDpiForWindow(hwnd)
+                    {
+                        continue;
+                    }
                     println!(
                         "Display refresh: message {} parameter {}",
                         msg.wParam.0, msg.lParam.0
@@ -378,18 +398,11 @@ fn session(
                     }
                     if let Some(d) = &mut renderer.dock {
                         ticks = ticks.wrapping_add(1);
-                        if panel.is_none()
-                            && !d.bouncing()
-                            && (std::mem::take(&mut rescan) || ticks.is_multiple_of(40))
-                            && d.sync()?
-                        {
-                            println!(
-                                "Dock apps changed at tick {ticks}, live frames: {}",
-                                renderer.frames
-                            );
-                            return Ok(true);
+                        rescan |= ticks.is_multiple_of(40);
+                        if panel.is_none() && !d.busy() && std::mem::take(&mut rescan) {
+                            dock_dirty = d.sync()?;
                         }
-                        if let Ok((x, y)) = d.cursor() {
+                        if !dock_dirty && let Ok((x, y)) = d.cursor() {
                             tucked = d.auto_hide
                                 && if tucked {
                                     y < 120. || !d.inside(x, y)
@@ -452,7 +465,7 @@ fn session(
                                 d.menu(hwnd, x, live, &renderer.gpu)
                             };
                             match result {
-                                Ok(true) => return Ok(true),
+                                Ok(true) => dock_dirty = true,
                                 Ok(false) => {
                                     refresh = before != *live;
                                     if msg.message == WM_LBUTTONUP {
@@ -466,6 +479,25 @@ fn session(
                 }
                 _ => {
                     DispatchMessageW(&msg);
+                }
+            }
+            if dock_dirty {
+                let resized = renderer.layout_dock(hwnd, width, height)?;
+                if resized
+                    && let Some(source) = &mut capture
+                    && let Err(e) = source.resize(&renderer)
+                {
+                    eprintln!("Capture interrupted: {e}");
+                    *live = false;
+                    refresh = true;
+                    continue;
+                }
+                if !hidden {
+                    if resized && !*live {
+                        renderer.wallpaper()?;
+                    } else {
+                        renderer.draw(*live)?;
+                    }
                 }
             }
         }

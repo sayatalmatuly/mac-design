@@ -150,16 +150,25 @@ impl Dock {
             },
         };
         dock.sync()?;
-        dock.slot = slot_width(dock.apps.len(), width as f32 / scale);
-        let w = ((66. + (dock.apps.len() + 2) as f32 * dock.slot) * scale).round() as i32;
-        let h = (124. * scale).round() as i32;
-        dock.area = Area {
+        dock.layout(width, height);
+        Ok(dock)
+    }
+
+    pub fn layout(&mut self, width: i32, height: i32) {
+        self.preview = None;
+        self.bounce = None;
+        self.hover = None;
+        self.apps.retain(|a| a.pinned || !a.windows.is_empty());
+        self.apps.sort_by_key(|a| !a.pinned);
+        self.slot = slot_width(self.apps.len(), width as f32 / self.scale);
+        let w = ((66. + (self.apps.len() + 2) as f32 * self.slot) * self.scale).round() as i32;
+        let h = (124. * self.scale).round() as i32;
+        self.area = Area {
             x: (width - w) / 2,
             y: height - h,
             w,
             h,
         };
-        Ok(dock)
     }
 
     pub fn save(&self) -> Result<()> {
@@ -174,10 +183,11 @@ impl Dock {
         Ok(())
     }
 
+    pub fn busy(&self) -> bool {
+        self.pressed.is_some() || self.bounce.is_some()
+    }
+
     pub fn sync(&mut self) -> Result<bool> {
-        if self.pressed.is_some() {
-            return Ok(false);
-        }
         let mut running = apps::running()?;
         let mut dirty = false;
         for app in &mut self.apps {
@@ -192,7 +202,6 @@ impl Dock {
             dirty |= app.windows.is_empty() != handles.is_empty();
             app.windows = handles;
         }
-        self.apps.retain(|a| a.pinned || !a.windows.is_empty());
         dirty |= !running.is_empty();
         self.apps.extend(running);
         Ok(dirty)
@@ -203,11 +212,19 @@ impl Dock {
     }
 
     pub fn load_icons(&mut self, rt: &ID2D1RenderTarget) {
-        for app in self.apps.iter_mut().take(64) {
-            app.bitmap = apps::icon(&app.path, rt).ok();
+        for (i, app) in self.apps.iter_mut().enumerate() {
+            if i >= 64 {
+                app.bitmap = None;
+            } else if app.bitmap.is_none() {
+                app.bitmap = apps::icon(&app.path, rt).ok();
+            }
         }
-        self.downloads = apps::icon(DOWNLOADS, rt).ok();
-        self.trash = apps::icon(TRASH, rt).ok();
+        if self.downloads.is_none() {
+            self.downloads = apps::icon(DOWNLOADS, rt).ok();
+        }
+        if self.trash.is_none() {
+            self.trash = apps::icon(TRASH, rt).ok();
+        }
     }
 
     pub fn paint(&self, rt: &ID2D1RenderTarget, white: &ID2D1SolidColorBrush) -> Result<()> {
@@ -380,7 +397,7 @@ impl Dock {
         unsafe {
             let clip = CreateRectRgn(
                 0,
-                if self.hover.is_some() || self.bouncing() {
+                if self.hover.is_some() || self.bounce.is_some() {
                     0
                 } else {
                     (36. * self.scale) as i32
@@ -392,10 +409,6 @@ impl Dock {
                 let _ = DeleteObject(clip.into());
             }
         }
-    }
-
-    pub fn bouncing(&self) -> bool {
-        self.bounce.is_some()
     }
 
     pub fn tick(&mut self, hwnd: HWND) {

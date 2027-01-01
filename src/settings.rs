@@ -17,6 +17,7 @@ use windows::{
 pub const OPEN: u32 = WM_APP + 12;
 const CLOSE: u32 = OPEN + 1;
 pub const FIND: u32 = OPEN + 2;
+pub const RESIZE: u32 = OPEN + 3;
 const NOTIFICATIONS: usize = 6;
 const AIRPODS: usize = 9;
 const ABOUT: usize = 8;
@@ -487,7 +488,7 @@ impl Settings {
                             let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
                         } else {
                             self.zoom = !self.zoom;
-                            PostMessageW(Some(main), WM_APP + 1, WPARAM(0), LPARAM(0))?;
+                            PostMessageW(Some(main), RESIZE, WPARAM(0), LPARAM(0))?;
                         }
                         return Ok(false);
                     } else if (8..45).contains(&y) && (240..314).contains(&x) {

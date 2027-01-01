@@ -59,10 +59,13 @@ fn check_shell(conflict: bool) -> Result<()> {
         let tray = FindWindowW(w!("Shell_TrayWnd"), None)?;
         let was_visible = IsWindowVisible(tray);
         let profile = std::env::temp_dir().join(format!("glasshell-test-{}", std::process::id()));
+        std::fs::create_dir_all(&profile)?;
+        let log = profile.join("session.log");
         let mut shell = Shell(
             Command::new(exe)
                 .arg("--dock-eco")
                 .env("LOCALAPPDATA", profile)
+                .stdout(std::fs::File::create(&log)?)
                 .spawn()?,
         );
         let child = &mut shell.0;
@@ -91,10 +94,75 @@ fn check_shell(conflict: bool) -> Result<()> {
         GetWindowRect(bar, &mut rect)?;
         assert!(rect.bottom > before.top);
         assert_eq!(work_area()?.top, rect.bottom);
+        let main = wait_for(w!("glasshell"));
         if !conflict {
-            for _ in 0..12 {
+            let width = || -> Result<i32> {
+                let mut r = RECT::default();
+                GetWindowRect(main, &mut r)?;
+                Ok(r.right - r.left)
+            };
+            let initial = width()?;
+            let probe = CreateWindowExW(
+                WS_EX_APPWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                w!("Dock probe"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                50,
+                50,
+                180,
+                90,
+                None,
+                None,
+                None,
+                None,
+            )?;
+            for opened in [true, false] {
+                if !opened {
+                    DestroyWindow(probe)?;
+                }
+                let event = if opened {
+                    HSHELL_WINDOWCREATED
+                } else {
+                    HSHELL_WINDOWDESTROYED
+                };
+                PostMessageW(
+                    Some(main),
+                    RegisterWindowMessageW(w!("SHELLHOOK")),
+                    WPARAM(event as usize),
+                    LPARAM(0),
+                )?;
+                for _ in 0..100 {
+                    if (width()? > initial) == opened {
+                        break;
+                    }
+                    sleep(Duration::from_millis(50));
+                }
+                assert_eq!((width()? - initial).signum(), i32::from(opened));
+            }
+        }
+        for (message, param) in [
+            (WM_SETTINGCHANGE, 0),
+            (WM_SETTINGCHANGE, SPI_SETDESKWALLPAPER.0),
+            (WM_DISPLAYCHANGE, 32),
+        ] {
+            SendMessageW(main, message, Some(WPARAM(param as usize)), Some(LPARAM(0)));
+        }
+        if !conflict {
+            for i in 0..12 {
                 PostMessageW(Some(bar), WM_APP + 12, WPARAM(0), LPARAM(0))?;
                 let settings = wait_for(w!("glasshell.settings"));
+                if i == 0 {
+                    let mut r = RECT::default();
+                    GetWindowRect(settings, &mut r)?;
+                    let scale = |n| n * (r.right - r.left) / 740;
+                    PostMessageW(
+                        Some(settings),
+                        WM_LBUTTONUP,
+                        WPARAM(0),
+                        LPARAM(((scale(25) << 16) | scale(70)) as isize),
+                    )?;
+                    sleep(Duration::from_millis(400));
+                }
                 PostMessageW(Some(settings), WM_CLOSE, WPARAM(0), LPARAM(0))?;
                 for _ in 0..100 {
                     if !owned(settings) {
@@ -138,7 +206,6 @@ fn check_shell(conflict: bool) -> Result<()> {
             }
             assert!(!owned(panel), "Controls still visible after cycle {i}");
         }
-        let main = FindWindowW(w!("glasshell"), None)?;
         let magnifier = rect.right - rect.left - 203 * height / 32;
         let click = || {
             PostMessageW(
@@ -235,6 +302,12 @@ fn check_shell(conflict: bool) -> Result<()> {
         );
         assert_eq!(work_area()?, before);
         assert_eq!(IsWindowVisible(tray), was_visible);
+        let trace = std::fs::read_to_string(log)?;
+        assert_eq!(trace.matches("glasshell | ").count(), 1, "{trace}");
+        if !conflict {
+            // Twelve opens, one zoom, then About from the menu.
+            assert_eq!(trace.matches("Settings ready:").count(), 14, "{trace}");
+        }
     }
     Ok(())
 }

@@ -13,7 +13,7 @@ use windows::{
             Imaging::*,
         },
         System::Com::*,
-        UI::WindowsAndMessaging::SetWindowTextW,
+        UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, SetWindowTextW},
     },
     core::{Error, HSTRING, Interface, Result, w},
 };
@@ -233,15 +233,14 @@ impl Renderer {
         unsafe {
             let device = &gpu.device;
             let context = &gpu.context;
-            let (width, height) = (area.w as u32, area.h as u32);
-            let format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            let samples = DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            };
+            // Keep the D2D target and icon bitmaps alive as the Dock grows and shrinks.
+            let mut capacity = area;
+            if dock.is_some() {
+                capacity.w = gpu.output.GetDesc()?.DesktopCoordinates.right;
+            }
             let surface = Surface::new(
                 hwnd,
-                area,
+                capacity,
                 render_dpi,
                 &gpu.factory,
                 device,
@@ -250,24 +249,8 @@ impl Renderer {
             let back: ID3D11Texture2D = surface.swap.GetBuffer(0)?;
             let mut view = None;
             device.CreateRenderTargetView(&back, None, Some(&mut view))?;
-            let mut texture = None;
-            device.CreateTexture2D(
-                &D3D11_TEXTURE2D_DESC {
-                    Width: width,
-                    Height: height,
-                    Format: format,
-                    MipLevels: 1,
-                    ArraySize: 1,
-                    SampleDesc: samples,
-                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-                    ..Default::default()
-                },
-                None,
-                Some(&mut texture),
-            )?;
-            let background = texture.unwrap();
-            let (mut resource, mut sampler) = (None, None);
-            device.CreateShaderResourceView(&background, None, Some(&mut resource))?;
+            let (background, resource) = Self::backdrop(device, area)?;
+            let mut sampler = None;
             device.CreateSamplerState(
                 &D3D11_SAMPLER_DESC {
                     Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
@@ -332,7 +315,7 @@ impl Renderer {
                 popup,
                 gpu,
                 ps: ps.unwrap(),
-                resource: resource.unwrap(),
+                resource,
                 background,
                 area,
                 frames: 0,
@@ -349,7 +332,72 @@ impl Renderer {
         }
     }
 
+    fn backdrop(
+        device: &ID3D11Device,
+        area: Area,
+    ) -> Result<(ID3D11Texture2D, ID3D11ShaderResourceView)> {
+        unsafe {
+            let mut texture = None;
+            device.CreateTexture2D(
+                &D3D11_TEXTURE2D_DESC {
+                    Width: area.w as u32,
+                    Height: area.h as u32,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    ..Default::default()
+                },
+                None,
+                Some(&mut texture),
+            )?;
+            let background = texture.unwrap();
+            let mut resource = None;
+            device.CreateShaderResourceView(&background, None, Some(&mut resource))?;
+            Ok((background, resource.unwrap()))
+        }
+    }
+
+    pub fn layout_dock(&mut self, hwnd: HWND, width: i32, height: i32) -> Result<bool> {
+        let dock = self.dock.as_mut().unwrap();
+        dock.layout(width, height);
+        dock.load_icons(&self.surface.text);
+        let area = dock.area;
+        let resized = self.area != area;
+        if resized {
+            unsafe {
+                (self.background, self.resource) = Self::backdrop(&self.gpu.device, area)?;
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    area.x,
+                    area.y,
+                    area.w,
+                    area.h,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                )?;
+            }
+            self.area = area;
+        }
+        if let Ok((x, y)) = dock.cursor() {
+            dock.hover(hwnd, x, y);
+        }
+        dock.clip(hwnd);
+        Ok(resized)
+    }
+
     pub fn wallpaper(&self) -> Result<()> {
+        if let Err(e) = self.load_wallpaper() {
+            eprintln!("Wallpaper unavailable: {e}");
+        }
+        self.draw(false)
+    }
+
+    pub fn load_wallpaper(&self) -> Result<()> {
         // Windows maintains a transcoded copy, including when the original file is offline.
         let root =
             std::env::var_os("APPDATA").ok_or_else(|| Error::new(E_FAIL, "Missing APPDATA"))?;
@@ -403,7 +451,7 @@ impl Renderer {
                 (w * 4) as u32,
                 0,
             );
-            self.draw(false)
+            Ok(())
         }
     }
 
@@ -535,6 +583,9 @@ impl Renderer {
             let back: ID3D11Texture2D = surface.swap.GetBuffer(0)?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             back.GetDesc(&mut desc);
+            if surface.swap == self.surface.swap {
+                desc.Width = self.area.w as u32;
+            }
             let staging = self.staging_for(&back)?;
             self.gpu.context.CopyResource(&staging, &back);
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();

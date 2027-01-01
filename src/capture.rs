@@ -20,6 +20,7 @@ pub struct Capture {
     last_change: Instant,
     last_poll: Instant,
     acquired: bool,
+    desktop: Option<IDXGIResource>,
 }
 
 struct Region {
@@ -85,8 +86,22 @@ impl Capture {
                 last_change: Instant::now(),
                 last_poll: Instant::now(),
                 acquired: false,
+                desktop: None,
             })
         }
+    }
+
+    pub fn resize(&mut self, renderer: &Renderer) -> Result<()> {
+        self.main = Region::new(renderer)?;
+        self.last_change = Instant::now();
+        // The desktop can sit still for minutes after a window closes.
+        if let Some(frame) = &self.desktop {
+            self.main.queue(renderer, frame)?;
+            self.main.update(renderer)?;
+        } else if let Err(e) = renderer.load_wallpaper() {
+            eprintln!("Dock background unavailable: {e}");
+        }
+        Ok(())
     }
 
     pub fn next(
@@ -117,6 +132,7 @@ impl Capture {
             }
             self.last_poll = Instant::now();
             if std::mem::take(&mut self.acquired) {
+                self.desktop = None;
                 self.source.ReleaseFrame()?;
             }
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
@@ -133,7 +149,8 @@ impl Capture {
             if info.LastPresentTime == 0 {
                 return Ok(());
             }
-            let frame = resource.unwrap();
+            self.desktop = resource;
+            let frame = self.desktop.as_ref().unwrap();
             let mut dirty = [RECT::default(); 512];
             let mut moves = [DXGI_OUTDUPL_MOVE_RECT::default(); 342];
             let (mut d, mut m) = (0, 0);
@@ -168,7 +185,7 @@ impl Capture {
                     || dirty.iter().any(hits)
                     || moves.iter().any(|r| hits(&r.DestinationRect));
                 if damaged || region.previous.is_empty() {
-                    region.queue(target, &frame)?;
+                    region.queue(target, frame)?;
                 } else {
                     *slot = None;
                 }
