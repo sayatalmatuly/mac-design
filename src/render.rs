@@ -141,6 +141,19 @@ fn primary() -> Result<(IDXGIFactory2, IDXGIAdapter, IDXGIOutput1)> {
     }
 }
 
+impl Gpu {
+    pub fn panel(&self, hwnd: HWND, area: Area, scale: f32) -> Result<Surface> {
+        Surface::new(
+            hwnd,
+            area,
+            scale * 96.,
+            &self.factory,
+            &self.device,
+            &self.composition,
+        )
+    }
+}
+
 impl Renderer {
     pub fn new(hwnd: HWND, area: Area, dpi: u32, dock: Option<Dock>) -> Result<Self> {
         unsafe {
@@ -334,17 +347,6 @@ impl Renderer {
                 status: font(11.5, DWRITE_FONT_WEIGHT_NORMAL)?,
             })
         }
-    }
-
-    pub fn panel(&self, hwnd: HWND, area: Area, scale: f32) -> Result<Surface> {
-        Surface::new(
-            hwnd,
-            area,
-            scale * 96.,
-            &self.gpu.factory,
-            &self.gpu.device,
-            &self.gpu.composition,
-        )
     }
 
     pub fn wallpaper(&self) -> Result<()> {

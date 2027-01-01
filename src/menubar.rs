@@ -251,6 +251,8 @@ enum Item {
     Mic,
     Camera,
     Bluetooth,
+    Wifi,
+    Battery,
     Sound,
     Mixer,
     Language,
@@ -281,6 +283,8 @@ pub struct MenuBar {
     title: String,
     language: String,
     clock: String,
+    battery: Option<u8>,
+    settings: HWND,
     sensors: Option<Sensors>,
     active: (bool, bool),
     audio: Option<IMMDeviceEnumerator>,
@@ -332,7 +336,7 @@ fn clock() -> String {
 }
 
 impl MenuBar {
-    pub fn new(bar: &AppBar, renderer: &Renderer) -> Result<Self> {
+    pub fn new(bar: &AppBar, renderer: &Renderer, settings: HWND) -> Result<Self> {
         let r = bar.0.rc;
         let area = Area {
             x: r.left,
@@ -349,7 +353,7 @@ impl MenuBar {
                 weight,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
-                13.,
+                14.,
                 w!("ru-RU"),
             )?;
             f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
@@ -361,7 +365,7 @@ impl MenuBar {
             hwnd: bar.hwnd(),
             area,
             scale,
-            surface: renderer.panel(bar.hwnd(), area, scale)?,
+            surface: renderer.gpu.panel(bar.hwnd(), area, scale)?,
             regular: font(DWRITE_FONT_WEIGHT_NORMAL)?,
             bold: font(DWRITE_FONT_WEIGHT_BOLD)?,
             write,
@@ -370,7 +374,9 @@ impl MenuBar {
             collapsed: false,
             target: HWND::default(),
             app: None,
-            title: String::new(),
+            title: crate::locale::tr("Рабочий стол").into(),
+            settings,
+            battery: None,
             language: String::new(),
             clock: String::new(),
             sensors: Sensors::new().ok(),
@@ -422,6 +428,9 @@ impl MenuBar {
         }
         self.bind_output();
         self.volume = self.speaker.as_ref().and_then(volume);
+        if self.target == self.settings {
+            self.title = crate::locale::tr("Настройки glasshell").into();
+        }
         if self.target == unsafe { GetShellWindow() } {
             self.title = crate::locale::tr("Рабочий стол").into();
         }
@@ -435,10 +444,15 @@ impl MenuBar {
             let mut dirty = false;
             let mut pid = 0;
             GetWindowThreadProcessId(fg, Some(&mut pid));
-            if !fg.is_invalid() && pid != std::process::id() && fg != self.target {
+            if !fg.is_invalid()
+                && (pid != std::process::id() || fg == self.settings)
+                && fg != self.target
+            {
                 self.target = fg;
                 self.app = apps::from_window(fg)?;
-                let name = if fg == GetShellWindow() {
+                let name = if fg == self.settings {
+                    crate::locale::tr("Настройки glasshell")
+                } else if fg == GetShellWindow() {
                     crate::locale::tr("Рабочий стол")
                 } else {
                     self.app.as_ref().map_or("Windows", App::name)
@@ -454,6 +468,15 @@ impl MenuBar {
                 None,
             )));
             let time = clock();
+            let mut power = windows::Win32::System::Power::SYSTEM_POWER_STATUS::default();
+            let battery = (windows::Win32::System::Power::GetSystemPowerStatus(&mut power).is_ok()
+                && power.BatteryFlag & 128 == 0
+                && power.BatteryLifePercent <= 100)
+                .then_some(power.BatteryLifePercent);
+            if self.battery != battery {
+                self.battery = battery;
+                dirty = true;
+            }
             let active = self
                 .sensors
                 .as_ref()
@@ -481,7 +504,7 @@ impl MenuBar {
         }
     }
 
-    pub fn message(&mut self, msg: &MSG) -> Result<()> {
+    pub fn message(&mut self, msg: &MSG, gpu: &crate::render::Gpu) -> Result<()> {
         unsafe {
             match msg.message {
                 WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONUP => {
@@ -489,7 +512,7 @@ impl MenuBar {
                     let slot = self.slots.iter().find(|s| (s.left..s.right).contains(&x));
                     if msg.message == WM_LBUTTONUP {
                         if let Some(s) = slot
-                            && let Err(e) = self.click(s.item, s.left)
+                            && let Err(e) = self.click(s.item, s.left, gpu)
                         {
                             eprintln!("Menu command: {e}");
                         }
@@ -566,7 +589,7 @@ fn focused_edit(target: HWND) -> Option<HWND> {
 }
 
 impl MenuBar {
-    fn click(&mut self, item: Item, left: f32) -> Result<()> {
+    fn click(&mut self, item: Item, left: f32, gpu: &crate::render::Gpu) -> Result<()> {
         use Item::*;
         match item {
             More => {
@@ -574,6 +597,8 @@ impl MenuBar {
                 self.layout()?;
                 return self.draw();
             }
+            Wifi => return apps::open("ms-settings:network-wifi"),
+            Battery => return apps::open("ms-settings:powersleep"),
             Display => return apps::open("ms-settings:display"),
             Mic => return apps::open("ms-settings:privacy-microphone"),
             Camera => return apps::open("ms-settings:privacy-webcam"),
@@ -598,6 +623,7 @@ impl MenuBar {
             _ => {}
         }
         unsafe {
+            self.update()?;
             let target = self.target;
             if !matches!(item, Logo) && (target.is_invalid() || GetForegroundWindow() != target) {
                 return self.update();
@@ -609,7 +635,7 @@ impl MenuBar {
             }
             let popup = Owned::new(CreatePopupMenu()?);
             let add = |id: usize, label: &str| {
-                let label = if id < 10 || item == Logo {
+                let label = if id < 10 || item == Logo || label == "О программе" {
                     crate::locale::tr(label)
                 } else {
                     label
@@ -629,12 +655,25 @@ impl MenuBar {
                 self.app.is_some() && target != GetShellWindow() && style & WS_SYSMENU.0 != 0;
             match item {
                 Logo => {
+                    add(11, "Об этом компьютере")?;
+                    AppendMenuW(*popup, MF_SEPARATOR, 0, None)?;
                     add(10, "Настройки glasshell")?;
+                    add(12, "Microsoft Store")?;
                     add(1, "Параметры Windows")?;
+                    AppendMenuW(*popup, MF_SEPARATOR, 0, None)?;
+                    add(13, "Недавние документы")?;
+                    add(14, "Диспетчер задач")?;
+                    AppendMenuW(*popup, MF_SEPARATOR, 0, None)?;
+                    add(15, "Питание…")?;
+                    add(16, "Заблокировать экран")?;
+                    AppendMenuW(*popup, MF_SEPARATOR, 0, None)?;
                     add(2, "Выйти из glasshell")?;
                 }
                 App | Menu("Файл") => {
-                    if normal {
+                    if target == self.settings {
+                        add(11, "О программе")?;
+                        add(4, "Закрыть окно")?;
+                    } else if normal {
                         add(3, "Новое окно")?;
                         add(4, "Закрыть окно")?;
                     } else {
@@ -643,7 +682,9 @@ impl MenuBar {
                 }
                 Menu("Правка") => {
                     edit = focused_edit(target);
-                    if edit.is_some() {
+                    if target == self.settings {
+                        add(17, crate::locale::tr("Поиск"))?;
+                    } else if edit.is_some() {
                         for (cmd, text) in [
                             (WM_UNDO, "Отменить"),
                             (WM_CUT, "Вырезать"),
@@ -667,7 +708,7 @@ impl MenuBar {
                     if item == Menu("Вид") {
                         add(8, "Параметры дисплея")?;
                     } else {
-                        if normal && style & WS_MINIMIZEBOX.0 != 0 {
+                        if (normal || target == self.settings) && style & WS_MINIMIZEBOX.0 != 0 {
                             add(9, "Свернуть")?;
                         }
                         windows = apps::running()?;
@@ -694,16 +735,21 @@ impl MenuBar {
                 _ => return Ok(()),
             }
             let _ = SetForegroundWindow(self.hwnd);
-            let cmd = TrackPopupMenu(
-                *popup,
-                TPM_RETURNCMD | TPM_NONOTIFY,
-                self.area.x + (left * self.scale) as i32,
-                self.area.y + self.area.h,
-                None,
+            let cmd = crate::flyout::track(
+                gpu,
                 self.hwnd,
-                None,
-            )
-            .0 as usize;
+                *popup,
+                POINT {
+                    x: self.area.x + (left * self.scale) as i32,
+                    y: self.area.y + self.area.h,
+                },
+                self.scale,
+                if item == Logo {
+                    crate::flyout::Kind::System
+                } else {
+                    crate::flyout::Kind::App
+                },
+            )?;
             if GetForegroundWindow() == self.hwnd && IsWindow(Some(target)).as_bool() {
                 let _ = SetForegroundWindow(target);
             }
@@ -724,9 +770,29 @@ impl MenuBar {
                 )
             };
             match cmd {
-                10 if item == Logo => {
-                    PostMessageW(Some(self.hwnd), crate::settings::OPEN, WPARAM(0), LPARAM(0))
+                17 if target == self.settings && item == Menu("Правка") => {
+                    PostMessageW(Some(target), crate::settings::FIND, WPARAM(0), LPARAM(0))
                 }
+                4 if target == self.settings => {
+                    PostMessageW(Some(target), WM_CLOSE, WPARAM(0), LPARAM(0))
+                }
+                11 if target == self.settings && matches!(item, App | Menu("Файл")) => {
+                    PostMessageW(Some(self.hwnd), crate::settings::OPEN, WPARAM(1), LPARAM(0))
+                }
+                10 | 11 if item == Logo => PostMessageW(
+                    Some(self.hwnd),
+                    crate::settings::OPEN,
+                    WPARAM(usize::from(cmd == 11)),
+                    LPARAM(0),
+                ),
+                12 if item == Logo => apps::open("ms-windows-store://home"),
+                13 if item == Logo => apps::open("shell:recent"),
+                14 if item == Logo => apps::open("taskmgr.exe"),
+                15 if item == Logo => {
+                    let shell: IShellDispatch = CoCreateInstance(&Shell, None, CLSCTX_ALL)?;
+                    shell.ShutdownWindows()
+                }
+                16 if item == Logo => windows::Win32::System::Shutdown::LockWorkStation(),
                 1 => apps::open(if item == Language {
                     "ms-settings:regionlanguage"
                 } else {

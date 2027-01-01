@@ -64,11 +64,13 @@ impl MenuBar {
         }
         let mut right = self.area.w as f32 / self.scale - 10.;
         for item in [
-            Clock, Settings, Search, Language, Mixer, Sound, Bluetooth, Camera, Mic, Display, More,
+            Clock, Settings, Search, Battery, Wifi, Language, Mixer, Sound, Bluetooth, Camera, Mic,
+            Display, More,
         ] {
             if (self.collapsed
                 && (matches!(item, Display | Bluetooth | Mixer)
                     || (item == Sound && self.volume.is_none())))
+                || (item == Battery && self.battery.is_none())
                 || (item == Mic && !self.active.0)
                 || (item == Camera && !self.active.1)
             {
@@ -77,6 +79,7 @@ impl MenuBar {
             let width = match item {
                 Clock => 128.,
                 Settings => 46.,
+                Battery => 42.,
                 Sound if self.volume.is_some() => 70.,
                 Mic | Camera => 44.,
                 _ => 38.,
@@ -99,20 +102,28 @@ impl MenuBar {
         let white = fill(rt, 0xffffff, 0.98)?;
         let shadow = fill(rt, 0x000000, 0.70)?;
         let hover = fill(rt, 0xffffff, 0.20)?;
-        let tint = fill(rt, 0xffffff, 0.16)?;
+
         let mic = fill(rt, 0xff9c00, 1.)?;
         let camera = fill(rt, 0x1ab967, 1.)?;
         unsafe {
             rt.BeginDraw();
             rt.Clear(Some(&D2D1_COLOR_F {
-                a: 0.13,
+                a: 0.08,
                 ..Default::default()
             }));
             for s in &self.slots {
                 let x = (s.left + s.right) * 0.5;
                 let pill = round(x, 16., s.right - s.left - 4., 24., 12.);
                 match s.item {
-                    Settings => rt.FillRoundedRectangle(&pill, &tint),
+                    Battery => {
+                        rt.DrawRoundedRectangle(&round(x, 16., 22., 11., 3.), &white, 1., None);
+                        let charge = 18. * self.battery.unwrap_or_default() as f32 / 100.;
+                        rt.FillRoundedRectangle(
+                            &round(x - 9. + charge * 0.5, 16., charge, 7., 1.4),
+                            &white,
+                        );
+                        rt.FillRoundedRectangle(&round(x + 13., 16., 2., 4., 1.), &white);
+                    }
                     Mic => rt.FillRoundedRectangle(&pill, &mic),
                     Camera => rt.FillRoundedRectangle(&pill, &camera),
                     _ => {}
@@ -218,6 +229,18 @@ fn icon(
                 line(7., -4., 7., 4.);
                 line(7., 4., 4., 1.);
             }
+            Wifi => {
+                dot(0., 5., 1.6);
+                for radius in [5., 8., 11.] {
+                    let mut prev = point(-0.75 * radius, 6. - 0.66 * radius);
+                    for n in 1..=12 {
+                        let a = -0.848 + 1.696 * n as f32 / 12.;
+                        let p = point(a.sin() * radius, 6. - a.cos() * radius);
+                        rt.DrawLine(prev, p, b, 1.65, None);
+                        prev = p;
+                    }
+                }
+            }
             Bluetooth => {
                 line(-4., -4., 4., 4.);
                 line(4., 4., 0., 7.);
@@ -250,8 +273,8 @@ fn icon(
                 line(2., 2., 6., 6.);
             }
             Settings => {
-                for dy in [-3.3, 3.3] {
-                    rt.DrawRoundedRectangle(&round(x, y + dy, 13., 4., 2.), b, 1.1, None);
+                for dy in [-3.7, 3.7] {
+                    rt.DrawRoundedRectangle(&round(x, y + dy, 15., 5., 2.5), b, 1.1, None);
                     dot(dy, dy, 1.9);
                 }
             }

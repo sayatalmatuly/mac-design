@@ -81,7 +81,10 @@ fn check_shell(conflict: bool) -> Result<()> {
                 }
                 sleep(Duration::from_millis(50));
             }
-            panic!("Timed out waiting for a glasshell window")
+            panic!(
+                "Timed out waiting for {}",
+                class.to_string().unwrap_or_default()
+            )
         };
         let bar = wait_for(w!("glasshell.MenuBar"));
         let mut rect = RECT::default();
@@ -197,7 +200,28 @@ fn check_shell(conflict: bool) -> Result<()> {
             WPARAM(0),
             LPARAM(((center << 16) | center) as isize),
         )?;
-        wait_for(w!("#32768"));
+        let flyout = wait_for(w!("glasshell.Flyout"));
+        // First command opens About. Arrow navigation must skip separators.
+        for key in [VK_DOWN, VK_DOWN, VK_UP, VK_RETURN] {
+            PostMessageW(Some(flyout), WM_KEYDOWN, WPARAM(key.0 as usize), LPARAM(0))?;
+        }
+        let settings = wait_for(w!("glasshell.settings"));
+        assert!(!owned(flyout));
+        PostMessageW(Some(settings), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+        for _ in 0..100 {
+            if !owned(settings) {
+                break;
+            }
+            sleep(Duration::from_millis(50));
+        }
+        assert!(!owned(settings));
+        PostMessageW(
+            Some(bar),
+            WM_LBUTTONUP,
+            WPARAM(0),
+            LPARAM(((center << 16) | center) as isize),
+        )?;
+        wait_for(w!("glasshell.Flyout"));
         assert!(Command::new(exe).arg("--restore").status()?.success());
         for _ in 0..60 {
             if child.try_wait()?.is_some() {

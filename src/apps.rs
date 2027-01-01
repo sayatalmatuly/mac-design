@@ -8,7 +8,6 @@ use windows::{
         Graphics::{
             Direct2D::{Common::*, *},
             Dwm::*,
-            Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
             Imaging::*,
         },
         Storage::Packaging::Appx::GetApplicationUserModelId,
@@ -265,6 +264,21 @@ pub fn recent(app: &App) -> Vec<String> {
 
 pub fn icon(path: &str, rt: &ID2D1RenderTarget) -> Result<ID2D1Bitmap> {
     unsafe {
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        if let Ok(factory) =
+            SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(&HSTRING::from(path), None)
+            && let Ok(h) =
+                factory.GetImage(SIZE { cx: 96, cy: 96 }, SIIGBF_ICONONLY | SIIGBF_SCALEUP)
+        {
+            let bitmap = wic.CreateBitmapFromHBITMAP(h, Default::default(), WICBitmapUseAlpha);
+            let _ = windows::Win32::Graphics::Gdi::DeleteObject(h.into());
+            if let Ok(bitmap) = bitmap
+                && let Ok(icon) = convert_icon(rt, &wic, &bitmap)
+            {
+                return Ok(icon);
+            }
+        }
         let h = if path == TRASH {
             let mut info = SHSTOCKICONINFO {
                 cbSize: size_of::<SHSTOCKICONINFO>() as u32,
@@ -286,52 +300,32 @@ pub fn icon(path: &str, rt: &ID2D1RenderTarget) -> Result<ID2D1Bitmap> {
             }
             info.hIcon
         };
-        let result = (|| {
-            let wic: IWICImagingFactory =
-                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-            let bitmap = wic.CreateBitmapFromHICON(h)?;
-            let converted = wic.CreateFormatConverter()?;
-            converted.Initialize(
-                &bitmap,
-                &GUID_WICPixelFormat32bppPBGRA,
-                WICBitmapDitherTypeNone,
-                None,
-                0.,
-                WICBitmapPaletteTypeCustom,
-            )?;
-            if path == TRASH {
-                return rt.CreateBitmapFromWicBitmap(&converted, None);
-            }
-            let mut size = D2D_SIZE_U::default();
-            converted.GetSize(&mut size.width, &mut size.height)?;
-            if size.width > 256 || size.height > 256 {
-                return Err(Error::new(E_FAIL, "Oversized icon"));
-            }
-            let stride = 4 * size.width;
-            let mut pixels = vec![0u8; (stride * size.height) as usize];
-            converted.CopyPixels(std::ptr::null(), stride, &mut pixels)?;
-            for [b, g, r, a] in pixels.as_chunks_mut::<4>().0 {
-                let gray = (*b as u32 + 5 * (*g as u32) + 2 * (*r as u32)) / 8;
-                let light = ((gray * 6 + *a as u32) / 6).min(*a as u32) as u8;
-                *b = light;
-                *g = light;
-                *r = light;
-            }
-            rt.CreateBitmap(
-                size,
-                Some(pixels.as_ptr().cast()),
-                stride,
-                &D2D1_BITMAP_PROPERTIES {
-                    pixelFormat: D2D1_PIXEL_FORMAT {
-                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                    },
-                    dpiX: 96.,
-                    dpiY: 96.,
-                },
-            )
-        })();
+        let bitmap = wic.CreateBitmapFromHICON(h);
         let _ = DestroyIcon(h);
-        result
+        convert_icon(rt, &wic, &bitmap?)
+    }
+}
+
+unsafe fn convert_icon(
+    rt: &ID2D1RenderTarget,
+    wic: &IWICImagingFactory,
+    bitmap: &IWICBitmap,
+) -> Result<ID2D1Bitmap> {
+    unsafe {
+        let converted = wic.CreateFormatConverter()?;
+        converted.Initialize(
+            bitmap,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.,
+            WICBitmapPaletteTypeCustom,
+        )?;
+        let mut size = D2D_SIZE_U::default();
+        converted.GetSize(&mut size.width, &mut size.height)?;
+        if size.width > 256 || size.height > 256 {
+            return Err(Error::new(E_FAIL, "Oversized icon"));
+        }
+        rt.CreateBitmapFromWicBitmap(&converted, None)
     }
 }

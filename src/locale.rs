@@ -15,6 +15,33 @@ pub fn tr(key: &str) -> &str {
     }
     let (en, fr) = match key {
         "Настройки glasshell" => ("glasshell Settings", "Réglages de glasshell"),
+        "Универсальный доступ" => ("Accessibility", "Accessibilité"),
+        "Установить обои Tide" => {
+            ("Set Tide as wallpaper", "Définir le fond d’écran Tide")
+        }
+        "Обои" => ("Wallpaper", "Fond d’écran"),
+        "Оперативная память" => ("Memory", "Mémoire"),
+        "Сведения о системе" => ("System information", "Informations système"),
+        "Основной дисплей" => ("Main display", "Écran principal"),
+        "Параметры графики" => ("Graphics settings", "Réglages graphiques"),
+        "Свободно на системном диске" => {
+            ("System drive available", "Espace disponible")
+        }
+        "Известные сети" => ("Known networks", "Réseaux connus"),
+        "Мобильный хот-спот" => ("Mobile hotspot", "Point d’accès mobile"),
+        "Прокси" => ("Proxy", "Proxy"),
+        "Экономия заряда" => ("Battery saver", "Économiseur de batterie"),
+        "Размер текста" => ("Text size", "Taille du texte"),
+        "Экранная лупа" => ("Magnifier", "Loupe"),
+        "Экран блокировки" => ("Lock screen", "Écran de verrouillage"),
+        "Система" => ("System", "Système"),
+        "Приложения и хранилище" => ("Apps & storage", "Apps et stockage"),
+        "Дополнительно" => ("Advanced", "Avancé"),
+        "Об этом компьютере" => ("About This PC", "À propos de ce PC"),
+        "Недавние документы" => ("Recent Items", "Éléments récents"),
+        "Диспетчер задач" => ("Task Manager", "Gestionnaire des tâches"),
+        "Питание…" => ("Power…", "Alimentation…"),
+        "Заблокировать экран" => ("Lock Screen", "Verrouiller l’écran"),
         "Основные" => ("General", "Général"),
         "Оформление" => ("Appearance", "Apparence"),
         "Рабочий стол и Dock" => ("Desktop & Dock", "Bureau et Dock"),
@@ -169,6 +196,7 @@ pub fn tr(key: &str) -> &str {
         "Закрепить" => ("Pin", "Épingler"),
         "Нет недавних файлов" => ("No recent files", "Aucun fichier récent"),
         "Недавние файлы" => ("Recent files", "Fichiers récents"),
+        "Открыть загрузки" => ("Open Downloads", "Ouvrir les téléchargements"),
         "Открыть корзину" => ("Open Recycle Bin", "Ouvrir la Corbeille"),
         "Всегда показывать Dock" => {
             ("Always show Dock", "Toujours afficher le Dock")

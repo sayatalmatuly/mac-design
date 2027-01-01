@@ -1,6 +1,6 @@
 use std::{fs, io, path::Path};
 
-pub const NAMES: [&str; 10] = [
+pub const NAMES: [&str; 17] = [
     "Основные",
     "Оформление",
     "Рабочий стол и Dock",
@@ -11,6 +11,13 @@ pub const NAMES: [&str; 10] = [
     "Обмен",
     "О программе",
     "AirPods",
+    "Wi-Fi",
+    "Bluetooth",
+    "Сеть и Интернет",
+    "Питание и батарея",
+    "Универсальный доступ",
+    "Экран",
+    "Обои",
 ];
 pub const LANGUAGES: [&str; 3] = ["Русский", "English", "Français"];
 const CODES: [&str; 3] = ["ru", "en", "fr"];
@@ -80,21 +87,18 @@ impl Prefs {
 
 pub fn pages(query: &str, label: impl Fn(usize) -> &'static str) -> Vec<(usize, i32)> {
     let q = query.trim().to_lowercase();
-    (0..NAMES.len())
+    // Page IDs are persisted in settings.ini, independently of sidebar order.
+    [10, 11, 12, 13, 0, 14, 1, 3, 2, 15, 4, 16, 6, 5, 7, 9, 8]
+        .into_iter()
         .filter(|&i| q.is_empty() || label(i).to_lowercase().contains(&q))
         .enumerate()
         .map(|(n, i)| {
-            let gap = if q.is_empty() {
-                match i {
-                    6 | 7 => 13,
-                    8 => 26,
-                    9 => 38,
-                    _ => 0,
-                }
+            let gaps = if q.is_empty() {
+                [4, 12, 15].into_iter().filter(|&start| n >= start).count()
             } else {
                 0
             };
-            (i, 96 + 32 * n as i32 + gap)
+            (i, 96 + 28 * n as i32 + 10 * gaps as i32)
         })
         .collect()
 }
@@ -131,12 +135,16 @@ impl Navigation {
     }
 }
 
+pub const ROW_HEIGHT: i32 = 46;
+pub fn row_top(i: usize) -> i32 {
+    104 + i as i32 * ROW_HEIGHT + (i / 3) as i32 * 56
+}
+
 pub fn row(x: i32, y: i32, count: usize) -> Option<usize> {
-    if !(252..720).contains(&x) || y < 221 {
+    if !(252..720).contains(&x) {
         return None;
     }
-    let i = ((y - 221) / 37) as usize;
-    (i < count).then_some(i)
+    (0..count).find(|&i| (row_top(i)..row_top(i) + ROW_HEIGHT).contains(&y))
 }
 
 pub type Summary = (usize, Vec<(String, usize)>);
@@ -184,7 +192,7 @@ mod tests {
             Prefs::default()
         );
         assert_eq!(Prefs::parse("resume=2").resume, None);
-        assert_eq!(Prefs::parse("reopen=1\nresume=10").resume, None);
+        assert_eq!(Prefs::parse("reopen=1\nresume=99").resume, None);
     }
 
     #[test]
@@ -196,10 +204,13 @@ mod tests {
     #[test]
     fn sidebar_keeps_group_gaps_and_filters_without_changing_page_ids() {
         let all = pages("", |i| NAMES[i]);
-        assert_eq!(all[0], (0, 96));
-        assert_eq!(all[6], (6, 301));
-        assert_eq!(all[9], (9, 422));
-        assert_eq!(pages("ДОК", |_| "Док")[9], (9, 384));
+        assert_eq!(all[0], (10, 96));
+        assert_eq!(all[4], (0, 218));
+        assert_eq!(all.len(), NAMES.len());
+        assert!(all.last().unwrap().1 + 28 <= 610);
+        let mut ids: Vec<_> = all.iter().map(|p| p.0).collect();
+        ids.sort();
+        assert_eq!(ids, (0..NAMES.len()).collect::<Vec<_>>());
         assert_eq!(pages("ПОИСК", |i| NAMES[i]), vec![(4, 96)]);
         assert!(pages("xxx", |i| NAMES[i]).is_empty());
     }
@@ -218,14 +229,17 @@ mod tests {
         n.visit(4);
         n.forward();
         assert_eq!(n.page, 4);
-        n.visit(10);
+        n.visit(NAMES.len());
         assert_eq!(n.page, 4);
     }
 }
 #[test]
 fn row_edges() {
-    assert_eq!(row(261, 221, 3), Some(0));
-    assert_eq!(row(300, 220, 3), None);
-    assert_eq!(row(300, 332, 3), None);
-    assert_eq!(row(721, 222, 3), None);
+    assert_eq!(row(261, 104, 7), Some(0));
+    assert_eq!(row(300, 103, 7), None);
+    assert_eq!(row(300, 241, 7), Some(2));
+    assert_eq!(row(300, 242, 7), None);
+    assert_eq!(row(300, 298, 7), Some(3));
+    assert_eq!(row(721, 298, 7), None);
+    assert_eq!(row(300, 298, 3), None);
 }

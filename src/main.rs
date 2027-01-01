@@ -4,6 +4,7 @@ mod apps;
 mod capture;
 mod controls;
 mod dock;
+mod flyout;
 mod geometry;
 mod locale;
 mod menubar;
@@ -127,7 +128,7 @@ fn session(
         }
         let mut menu = if let Some(bar) = bar {
             bar.position()?;
-            Some(menubar::MenuBar::new(bar, &renderer)?)
+            Some(menubar::MenuBar::new(bar, &renderer, settings.hwnd)?)
         } else {
             None
         };
@@ -235,6 +236,9 @@ fn session(
                 settings::OPEN if !full && menu.is_some() => {
                     panel = None;
                     refresh = true;
+                    if msg.wParam.0 == 1 {
+                        settings.about();
+                    }
                     if sheet.is_none() {
                         sheet = Some(settings.show(&renderer, *live)?);
                     } else {
@@ -350,6 +354,14 @@ fn session(
                         return Ok(true);
                     }
                 }
+                WM_TIMER if msg.wParam.0 == dock::BOUNCE => {
+                    if let Some(d) = &mut renderer.dock {
+                        d.tick(hwnd);
+                        if !hidden {
+                            renderer.draw(*live)?;
+                        }
+                    }
+                }
                 WM_TIMER => {
                     if let Some(s) = &sheet
                         && settings.poll_battery()
@@ -367,6 +379,7 @@ fn session(
                     if let Some(d) = &mut renderer.dock {
                         ticks = ticks.wrapping_add(1);
                         if panel.is_none()
+                            && !d.bouncing()
                             && (std::mem::take(&mut rescan) || ticks.is_multiple_of(40))
                             && d.sync()?
                         {
@@ -396,7 +409,7 @@ fn session(
                 }
                 _ if menu.as_ref().is_some_and(|m| m.hwnd == msg.hwnd) => {
                     let m = menu.as_mut().unwrap();
-                    m.message(&msg)?;
+                    m.message(&msg, &renderer.gpu)?;
                     if settings.p.collapsed != m.collapsed {
                         settings.p.collapsed = m.collapsed;
                         settings.save();
@@ -434,9 +447,9 @@ fn session(
                         _ => {
                             let before = *live;
                             let result = if msg.message == WM_LBUTTONUP {
-                                d.release(x, y)
+                                d.release(hwnd, x, y)
                             } else {
-                                d.menu(hwnd, x, live)
+                                d.menu(hwnd, x, live, &renderer.gpu)
                             };
                             match result {
                                 Ok(true) => return Ok(true),

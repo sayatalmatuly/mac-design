@@ -41,11 +41,11 @@ float4 dock(Vertex v) : SV_TARGET {
     float2 extent = float2(w,h) * (124.0 / h);
     float2 p = (v.uv - 0.5) * extent - float2(0,17);
     float2 halfSize = float2(extent.x * 0.5 - 10,41);
-    float2 q = abs(p) - halfSize + 20;
-    float d = 20 - length(max(q,0)) - min(0,max(q.x,q.y));
+    float2 q = abs(p) - halfSize + 25;
+    float d = 25 - length(max(q,0)) - min(0,max(q.x,q.y));
     float aa = max(fwidth(d),0.3);
     float mask = smoothstep(-aa*0.5,aa*0.5,d);
-    float shadow = 0.45 * smoothstep(-9,1,d);
+    float shadow = 0.32 * smoothstep(-9,1,d);
     float2 normal = -float2(ddx(d),ddy(d)) * h / 124.0;
     if (mask==0) return float4(0,0,0,shadow);
     float edge = saturate(1-d/10);
@@ -61,7 +61,7 @@ float4 dock(Vertex v) : SV_TARGET {
     }
     c=lerp(c,blur/16,.72-.48*edge);
     float sheen=abs(dot(normal,float2(.48,.877)));
-    float light=(.12+.52*pow(sheen,5))*exp(-max(0,d)*1.6)+.07*edge-.18*edge*(1-edge);
+    float light=(.24+.50*pow(sheen,5))*exp(-max(0,d)*1.45)+.10*edge-.16*edge*(1-edge)+.08*saturate(.5-p.y/82);
     return glass(c,mask,shadow,edge,light,float2(.35,.46),.26);
 }
 

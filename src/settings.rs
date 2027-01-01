@@ -16,8 +16,80 @@ use windows::{
 };
 pub const OPEN: u32 = WM_APP + 12;
 const CLOSE: u32 = OPEN + 1;
+pub const FIND: u32 = OPEN + 2;
 const NOTIFICATIONS: usize = 6;
 const AIRPODS: usize = 9;
+const ABOUT: usize = 8;
+const WALLPAPER: usize = 16;
+const TIDE: &[u8] = include_bytes!("../assets/Tide.png");
+
+fn tide_preview(rt: &ID2D1RenderTarget) -> Result<ID2D1Bitmap> {
+    use windows::Win32::Graphics::Imaging::*;
+    unsafe {
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = wic.CreateStream()?;
+        stream.InitializeFromMemory(TIDE)?;
+        let decoder =
+            wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        let scaler = wic.CreateBitmapScaler()?;
+        scaler.Initialize(
+            &decoder.GetFrame(0)?,
+            800,
+            450,
+            WICBitmapInterpolationModeLinear,
+        )?;
+        let converted = wic.CreateFormatConverter()?;
+        converted.Initialize(
+            &scaler,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.,
+            WICBitmapPaletteTypeCustom,
+        )?;
+        rt.CreateBitmapFromWicBitmap(&converted, None)
+    }
+}
+
+fn device_info(id: &str) -> Option<String> {
+    use windows::Win32::{Storage::FileSystem::GetDiskFreeSpaceExW, System::SystemInformation::*};
+    unsafe {
+        match id {
+            "ram" => {
+                let mut kb = 0;
+                GetPhysicallyInstalledSystemMemory(&mut kb).ok()?;
+                Some(format!("{:.0} GB", kb as f64 / 1048576.))
+            }
+            "resolution" => Some(format!(
+                "{} × {}",
+                GetSystemMetrics(SM_CXSCREEN),
+                GetSystemMetrics(SM_CYSCREEN)
+            )),
+            "storage" => {
+                let mut path = [0; 260];
+                let len = GetWindowsDirectoryW(Some(&mut path)) as usize;
+                if len == 0 || len >= path.len() {
+                    return None;
+                }
+                let (mut free, mut total) = (0, 0);
+                GetDiskFreeSpaceExW(
+                    PCWSTR(path.as_ptr()),
+                    Some(&mut free),
+                    Some(&mut total),
+                    None,
+                )
+                .ok()?;
+                Some(format!(
+                    "{} / {} GB",
+                    free / 1_000_000_000,
+                    total / 1_000_000_000
+                ))
+            }
+            _ => None,
+        }
+    }
+}
 
 fn notifications() -> Result<Summary> {
     use windows::UI::Notifications::{Management::*, NotificationKinds};
@@ -118,6 +190,7 @@ pub struct Settings {
     nav: Navigation,
     query: String,
     focus: bool,
+    lights: bool,
     scale: f32,
     zoom: bool,
     error: &'static str,
@@ -191,6 +264,7 @@ impl Settings {
             },
             query: String::new(),
             focus: false,
+            lights: false,
             scale: 1.,
             zoom: false,
             error: "",
@@ -245,12 +319,13 @@ impl Settings {
                 h,
                 SWP_NOACTIVATE | SWP_NOZORDER,
             )?;
-            let surface = r.panel(self.hwnd, area, self.scale)?;
+            let surface = r.gpu.panel(self.hwnd, area, self.scale)?;
             if !self.open && self.p.reopen {
                 self.open = true;
                 self.save();
             }
             self.open = true;
+            self.lights = false;
             self.refresh_page();
             self.paint(&surface, r, live, true)?;
             self.raise();
@@ -277,6 +352,12 @@ impl Settings {
             }
         }
         true
+    }
+    pub fn about(&mut self) {
+        self.query.clear();
+        self.focus = false;
+        self.nav.visit(ABOUT);
+        self.refresh_page();
     }
     fn refresh_page(&mut self) {
         self.scan = None;
@@ -323,9 +404,29 @@ impl Settings {
                     println!("Settings closed");
                     return Ok(true);
                 }
+                FIND => self.focus = true,
                 WM_KEYDOWN if msg.wParam.0 == 27 => {
                     PostMessageW(Some(self.hwnd), CLOSE, WPARAM(0), LPARAM(0))?;
                     return Ok(false);
+                }
+                WM_KEYDOWN
+                    if msg.wParam.0 == VK_F.0 as usize && GetKeyState(VK_CONTROL.0 as i32) < 0 =>
+                {
+                    self.focus = true;
+                }
+                WM_KEYDOWN if matches!(VIRTUAL_KEY(msg.wParam.0 as u16), VK_UP | VK_DOWN) => {
+                    let pages = self.pages();
+                    let up = msg.wParam.0 == VK_UP.0 as usize;
+                    let index = pages.iter().position(|p| p.0 == old).map_or(0, |n| {
+                        if up {
+                            n.saturating_sub(1)
+                        } else {
+                            (n + 1).min(pages.len() - 1)
+                        }
+                    });
+                    if let Some((id, _)) = pages.get(index) {
+                        self.nav.visit(*id);
+                    }
                 }
                 WM_KEYDOWN if self.focus => {
                     let _ = TranslateMessage(msg);
@@ -350,6 +451,23 @@ impl Settings {
                         }
                     }
                 },
+                WM_MOUSEMOVE | WM_MOUSELEAVE => {
+                    let lights = msg.message == WM_MOUSEMOVE
+                        && (14..38).contains(&y)
+                        && (15..80).contains(&x);
+                    if lights == self.lights {
+                        return Ok(false);
+                    }
+                    if lights {
+                        TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: self.hwnd,
+                            ..Default::default()
+                        })?;
+                    }
+                    self.lights = lights;
+                }
                 WM_LBUTTONDOWN if y < 54 && !(12..82).contains(&x) && !(239..315).contains(&x) => {
                     SendMessageW(
                         self.hwnd,
@@ -361,7 +479,7 @@ impl Settings {
                 }
                 WM_LBUTTONUP => {
                     self.error = "";
-                    self.focus = (10..222).contains(&x) && (57..85).contains(&y);
+                    self.focus = (16..224).contains(&x) && (59..86).contains(&y);
                     if (14..38).contains(&y) && (15..80).contains(&x) {
                         if x < 37 {
                             PostMessageW(Some(self.hwnd), CLOSE, WPARAM(0), LPARAM(0))?;
@@ -378,11 +496,11 @@ impl Settings {
                         } else {
                             self.nav.forward()
                         }
-                    } else if (10..222).contains(&x) {
+                    } else if (16..224).contains(&x) {
                         if let Some((i, _)) = self
                             .pages()
                             .into_iter()
-                            .find(|(_, top)| (*top..*top + 32).contains(&y))
+                            .find(|(_, top)| (*top..*top + 28).contains(&y))
                         {
                             self.nav.visit(i);
                         }
@@ -474,7 +592,32 @@ impl Settings {
                 std::fs::create_dir_all(self.path.parent().unwrap())?;
                 return apps::open(&self.path.parent().unwrap().to_string_lossy());
             }
-            "version" => return Ok(()),
+            "tide" => {
+                use std::io::Write;
+                use windows::Win32::UI::Shell::{DesktopWallpaper, IDesktopWallpaper};
+                let path = self.path.with_file_name("glasshell-Tide.png");
+                std::fs::create_dir_all(path.parent().unwrap())?;
+                match std::fs::File::create_new(&path) {
+                    Ok(mut file) => file.write_all(TIDE)?,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::AlreadyExists
+                            && std::fs::read(&path)? == TIDE => {}
+                    Err(e) => return Err(e.into()),
+                }
+                unsafe {
+                    let desktop: IDesktopWallpaper =
+                        CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)?;
+                    desktop.SetWallpaper(None, &windows::core::HSTRING::from(path.as_os_str()))?;
+                }
+                return Ok(());
+            }
+            "about" => {
+                self.nav.visit(ABOUT);
+                return Ok(());
+            }
+            "version" | "ram" => return apps::open("ms-settings:about"),
+            "resolution" => return apps::open("ms-settings:display"),
+            "storage" => return apps::open("ms-settings:storagesense"),
             uri => return apps::open(uri),
         }
         self.save();
@@ -508,7 +651,18 @@ impl Settings {
             let title = font(ui, 21., DWRITE_FONT_WEIGHT_BOLD, center)?;
             let hint = font(ui, 12., normal, center)?;
             let glyph = font(w!("Segoe Fluent Icons"), 14., normal, center)?;
-            let big = font(w!("Segoe Fluent Icons"), 34., normal, center)?;
+            let header = font(
+                ui,
+                15.,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            let section = font(
+                ui,
+                13.,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
             let brush = fill(rt, 0xffffff, 1.)?;
             let color = |c: u32| {
                 brush.SetColor(&D2D1_COLOR_F {
@@ -546,7 +700,9 @@ impl Settings {
                     DWRITE_MEASURING_MODE_NATURAL,
                 )
             };
-            let white = 0xeeeeef;
+            let ink = 0x222429;
+            let muted = 0x62666e;
+            let white = 0xffffff;
             let icon = |i: usize, x, y, size| {
                 pill(
                     x,
@@ -556,42 +712,63 @@ impl Settings {
                     size * 0.26,
                     [
                         0x95959e, 0x111111, 0x111111, 0x92929a, 0x92929a, 0xff9100, 0xff3848,
-                        0x388bfb, 0x93939a, 0x101014,
+                        0x388bfb, 0x93939a, 0x101014, 0x087efa, 0x087efa, 0x087efa, 0x36c55b,
+                        0x098aea, 0x1d8dfd, 0x30bced,
                     ][i],
                 );
                 text(
                     [
                         "\u{e713}", "\u{e790}", "\u{e7f4}", "\u{e9e9}", "\u{e721}", "\u{e720}",
-                        "\u{ea8f}", "\u{e72d}", "\u{e946}", "\u{e7f6}",
+                        "\u{ea8f}", "\u{e72d}", "\u{e946}", "\u{e7f6}", "\u{e701}", "\u{e702}",
+                        "\u{e774}", "\u{e83f}", "\u{e776}", "\u{e7f4}", "\u{e91b}",
                     ][i],
                     x,
                     y,
                     size,
                     size,
-                    if size > 25. { &big } else { &glyph },
+                    &glyph,
                     0xffffff,
                 )
             };
+            let tide = (self.nav.page == WALLPAPER).then(|| tide_preview(rt));
             let headphones = (self.nav.page == AIRPODS).then(airpods);
             rt.BeginDraw();
             rt.Clear(None);
-            brush.SetOpacity(0.80);
-            pill(0., 0., 740., 621., 16., 0x161616);
+            brush.SetOpacity(0.93);
+            pill(0., 0., 740., 621., 25., 0xfafcff);
             brush.SetOpacity(1.);
-            pill(232., 0., 508., 621., 16., 0x272727);
-            pill(232., 0., 16., 621., 0., 0x272727);
-            for (i, c) in [0xff655e, 0xffbd39, 0x6bd34b].into_iter().enumerate() {
-                pill(19. + 23. * i as f32, 19., 14., 14., 7., c);
+            pill(211., 0., 529., 621., 25., white);
+            pill(211., 0., 22., 621., 0., white);
+            for j in (1..=10).rev() {
+                let spread = j as f32;
+                brush.SetOpacity(0.012);
+                pill(9., 9., 223. + spread, 605., 18., 0x1b3656);
+            }
+            brush.SetOpacity(0.86);
+            pill(8., 8., 224., 605., 18., 0xe4f5ff);
+            for i in 0..28 {
+                brush.SetOpacity(0.038);
+                let d = i as f32 * 10.;
+                pill(8., 8. + d, 224., 605. - 2. * d, 18., 0xffffff);
+            }
+            brush.SetOpacity(1.);
+            for (i, c) in [0xff5f57, 0xffbc2e, 0x28c840].into_iter().enumerate() {
+                let x = 19. + 23. * i as f32;
+                pill(x, 19., 14., 14., 7., c);
+                if self.lights {
+                    text(["×", "−", "+"][i], x, 18., 14., 14., &hint, 0x422925);
+                }
             }
             pill(
-                10.,
-                57.,
-                212.,
-                28.,
-                14.,
-                if self.focus { 0x515151 } else { 0x373737 },
+                16.,
+                59.,
+                208.,
+                27.,
+                7.,
+                if self.focus { 0x1684fc } else { 0xd7e2eb },
             );
-            text("\u{e721}", 15., 57., 24., 28., &glyph, 0xaaaaaa);
+            pill(17., 60., 206., 25., 6., white);
+            text("\u{e721}", 19., 59., 23., 27., &glyph, muted);
             let input = if self.focus {
                 format!("{}│", self.query)
             } else if self.query.is_empty() {
@@ -606,23 +783,36 @@ impl Settings {
                 173.,
                 28.,
                 &body,
-                if self.focus { white } else { 0xaaaaaa },
+                if self.query.is_empty() && !self.focus {
+                    muted
+                } else {
+                    ink
+                },
             );
             let page = self.nav.page;
             let list = self.pages();
             if list.is_empty() {
-                text(tr("Нет совпадений"), 20., 96., 190., 32., &body, white);
+                text(tr("Нет совпадений"), 20., 96., 190., 28., &body, ink);
             }
             for (i, y) in list {
                 let y = y as f32;
                 if i == page {
-                    pill(10., y, 212., 32., 8., 0x484848);
+                    pill(16., y, 208., 28., 7., 0x006de5);
                 }
-                icon(i, 19., y + 6., 20.);
-                text(tr(NAMES[i]), 46., y, 174., 32., &body, white);
+                icon(i, 22., y + 4., 20.);
+                text(
+                    tr(NAMES[i]),
+                    48.,
+                    y,
+                    172.,
+                    28.,
+                    &body,
+                    if i == page { white } else { ink },
+                );
             }
-            pill(240., 8., 73., 36., 18., 0x424242);
-            pill(276., 17., 1., 18., 0., 0x646464);
+            pill(239., 8., 75., 38., 19., 0xe9eaec);
+            pill(240., 8., 73., 36., 18., 0xfafafb);
+            pill(276., 17., 1., 18., 0., 0xe4e4e6);
             for (x, g, disabled) in [
                 (240., "\u{e76b}", self.nav.previous.is_empty()),
                 (277., "\u{e76c}", self.nav.next.is_empty()),
@@ -634,21 +824,19 @@ impl Settings {
                     36.,
                     36.,
                     &glyph,
-                    if disabled { 0x828282 } else { white },
+                    if disabled { 0xbabcbe } else { ink },
                 );
             }
-            pill(252., 64., 468., 147., 13., 0x2e2e2e);
-            icon(page, 462., 90., 48.);
-            text(tr(NAMES[page]), 259., 147., 454., 31., &title, white);
-            text(tr(DESC[page]), 256., 175., 460., 18., &hint, 0xbababa);
+            text(tr(NAMES[page]), 326., 7., 386., 38., &header, ink);
+            pill(232., 51., 508., 1., 0., 0xe4e5e7);
             if let Some(name) = headphones {
                 let status = match &name {
                     Ok(Some(n)) => n.as_str(),
                     Ok(None) => tr("Не обнаружены"),
                     Err(_) => tr("Недоступно"),
                 };
-                text(status, 258., 336., 456., 28., &hint, 0xbababa);
-                pill(252., 392., 468., 155., 14., 0x2e2e2e);
+                text(status, 258., 336., 456., 28., &hint, muted);
+                pill(252., 392., 468., 155., 14., 0xf6f7f9);
                 if let Some((model, levels)) = self.reading {
                     text(
                         &format!("{} · {model}", tr("Рядом по BLE")),
@@ -657,7 +845,7 @@ impl Settings {
                         456.,
                         26.,
                         &hint,
-                        white,
+                        ink,
                     );
                     for (i, label) in ["Левый", "Правый", "Кейс"].iter().enumerate()
                     {
@@ -668,8 +856,8 @@ impl Settings {
                         } else {
                             "—".into()
                         };
-                        text(tr(label), x, 435., 148., 24., &hint, 0xbababa);
-                        text(&value, x, 460., 148., 32., &title, white);
+                        text(tr(label), x, 435., 148., 24., &hint, muted);
+                        text(&value, x, 460., 148., 32., &title, ink);
                         pill(x + 24., 507., 100., 6., 3., 0x48484a);
                         if (1..=10).contains(&level) {
                             pill(
@@ -683,18 +871,53 @@ impl Settings {
                         }
                     }
                 } else {
-                    text(tr("Заряд AirPods"), 258., 425., 456., 36., &title, white);
-                    text(tr(self.ble_status), 258., 466., 456., 28., &hint, 0xbababa);
+                    text(tr("Заряд AirPods"), 258., 425., 456., 36., &title, ink);
+                    text(tr(self.ble_status), 258., 466., 456., 28., &hint, muted);
                 }
             }
             let rows = ROWS[page];
-            pill(252., 221., 468., 37. * rows.len() as f32, 13., 0x2e2e2e);
+            let height = ROW_HEIGHT as f32;
             for (i, &(label, id)) in rows.iter().enumerate() {
-                let y = 221. + 37. * i as f32;
-                if i > 0 {
-                    pill(262., y, 448., 1., 0., 0x3c3c3c);
+                let y = row_top(i) as f32;
+                if i % 3 == 0 {
+                    let caption = match (page, i) {
+                        (WALLPAPER, 3) => "glasshell",
+                        (ABOUT, 0) => "Система",
+                        (ABOUT, 3) => "Экран",
+                        (ABOUT, 6) => "Память",
+                        (0, 0) => "glasshell",
+                        (0, 3) => "Система",
+                        (0, 6) => "Приложения и хранилище",
+                        (_, 0) => NAMES[page],
+                        _ => "Дополнительно",
+                    };
+                    text(tr(caption), 262., y - 32., 445., 29., &section, ink);
+                    let h = height * (rows.len() - i).min(3) as f32;
+                    pill(252., y, 468., h, 13., 0xececee);
+                    pill(253., y + 1., 466., h - 2., 12., 0xf9f9fa);
+                } else {
+                    pill(262., y, 448., 1., 0., 0xe6e6e8);
                 }
-                text(tr(label), 262., y, 372., 37., &body, white);
+                let symbol = match id {
+                    "version" => Some(("\u{e946}", 0x767a87)),
+                    "resolution" => Some(("\u{e7f4}", 0x138beb)),
+                    "storage" => Some(("\u{eda2}", 0x727780)),
+                    _ => None,
+                };
+                if let Some((glyph_code, accent)) = symbol {
+                    pill(264., y + 12., 22., 22., 6., accent);
+                    text(glyph_code, 264., y + 12., 22., 22., &glyph, white);
+                }
+                let offset = if symbol.is_some() { 30. } else { 0. };
+                text(
+                    tr(label),
+                    264. + offset,
+                    y,
+                    374. - offset,
+                    height,
+                    &body,
+                    ink,
+                );
                 let toggle = match id {
                     "run" => startup(false).ok(),
                     "resume" => Some(self.p.reopen),
@@ -709,30 +932,56 @@ impl Settings {
                 if let Some(on) = toggle {
                     pill(
                         674.,
-                        y + 11.,
-                        36.,
-                        16.,
-                        8.,
-                        if on { 0x0086ff } else { 0x636366 },
+                        y + 13.,
+                        34.,
+                        20.,
+                        10.,
+                        if on { 0x007aff } else { 0xc8c9cd },
                     );
-                    pill(if on { 688. } else { 676. }, y + 13., 20., 12., 6., white);
+                    pill(if on { 690. } else { 676. }, y + 15., 16., 16., 8., white);
                 } else {
+                    let value;
+                    let detail = match id {
+                        "lang" => LANGUAGES[self.p.language],
+                        "version" => env!("CARGO_PKG_VERSION"),
+                        "ram" | "resolution" | "storage" => {
+                            value = device_info(id);
+                            value.as_deref().unwrap_or(tr("Недоступно"))
+                        }
+                        "center" => "Win + N",
+                        "voice" => "Win + H",
+                        "run" => tr("Недоступно"),
+                        _ => "",
+                    };
+                    text(detail, 518., y, 166., height, &right, muted);
                     text(
                         match id {
-                            "lang" => LANGUAGES[self.p.language],
-                            "version" => env!("CARGO_PKG_VERSION"),
-                            "center" => "Win + N",
-                            "refresh" => "↻",
-                            "run" => tr("Недоступно"),
-                            _ => "↗",
+                            "refresh" => "\u{e72c}",
+                            "lang" => "\u{e70d}",
+                            _ => "\u{e76c}",
                         },
-                        580.,
+                        688.,
                         y,
-                        124.,
-                        37.,
-                        &right,
-                        white,
+                        24.,
+                        height,
+                        &glyph,
+                        muted,
                     );
+                }
+            }
+            if let Some(preview) = tide {
+                match preview {
+                    Ok(bitmap) => {
+                        pill(283., 359., 406., 231., 8., 0xd1d6dc);
+                        rt.DrawBitmap(
+                            &bitmap,
+                            Some(&rect(286., 362., 400., 225.)),
+                            1.,
+                            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                            None,
+                        );
+                    }
+                    Err(_) => text(tr("Недоступно"), 252., 400., 468., 32., &hint, muted),
                 }
             }
             if page == NOTIFICATIONS {
@@ -744,15 +993,15 @@ impl Settings {
                         430.,
                         32.,
                         &body,
-                        white,
+                        ink,
                     );
                     if !groups.is_empty() {
-                        pill(252., 381., 468., 37. * groups.len() as f32, 13., 0x2e2e2e);
+                        pill(252., 381., 468., 37. * groups.len() as f32, 13., 0xf6f7f9);
                     }
                     for (i, (app, count)) in groups.iter().enumerate() {
                         let y = 381. + 37. * i as f32;
-                        text(app, 262., y, 368., 37., &body, white);
-                        text(&count.to_string(), 636., y, 68., 37., &right, 0x89caff);
+                        text(app, 262., y, 368., 37., &body, ink);
+                        text(&count.to_string(), 636., y, 68., 37., &right, 0x0066ce);
                     }
                 } else {
                     text(
@@ -762,7 +1011,7 @@ impl Settings {
                         460.,
                         30.,
                         &hint,
-                        0xbababa,
+                        muted,
                     );
                 }
             }
@@ -780,11 +1029,11 @@ impl Settings {
                     },
                 ),
                 256.,
-                360.,
+                589.,
                 460.,
                 30.,
                 &hint,
-                0xff928a,
+                0xc03c24,
             );
             rt.EndDraw(None, None)?;
             if snap && std::env::args().any(|a| a == "--snapshot") {
@@ -794,11 +1043,16 @@ impl Settings {
         }
     }
 }
-const ROWS: [&[(&str, &str)]; 10] = [
+const ROWS: [&[(&str, &str)]; NAMES.len()] = [
     &[
         ("Язык", "lang"),
         ("Открывать при запуске Windows", "run"),
         ("Снова открывать окно настроек при входе", "resume"),
+        ("О программе", "about"),
+        ("Центр обновления Windows", "ms-settings:windowsupdate"),
+        ("Дата и время", "ms-settings:dateandtime"),
+        ("Установленные приложения", "ms-settings:appsfeatures"),
+        ("Память", "ms-settings:storagesense"),
     ],
     &[
         ("Живое стекло", "glass"),
@@ -833,22 +1087,71 @@ const ROWS: [&[(&str, &str)]; 10] = [
         ("Обмен с устройствами", "ms-settings:crossdevice"),
         ("Связь с телефоном", "ms-settings:mobile-devices"),
     ],
-    &[("Версия", "version"), ("Папка настроек", "folder")],
+    &[
+        ("glasshell", "version"),
+        ("Оперативная память", "ram"),
+        ("Сведения о системе", "ms-settings:about"),
+        ("Основной дисплей", "resolution"),
+        ("Параметры дисплея", "ms-settings:display"),
+        ("Параметры графики", "ms-settings:display-advancedgraphics"),
+        ("Свободно на системном диске", "storage"),
+        ("Папка настроек", "folder"),
+    ],
     &[
         ("Bluetooth", "ms-settings:bluetooth"),
         ("Аудиовыход Windows", "ms-settings:sound"),
         ("Повторить поиск BLE", "refresh"),
     ],
+    &[
+        ("Wi-Fi", "ms-settings:network-wifi"),
+        ("Известные сети", "ms-settings:network-wifisettings"),
+        ("Мобильный хот-спот", "ms-settings:network-mobilehotspot"),
+    ],
+    &[
+        ("Bluetooth и устройства", "ms-settings:bluetooth"),
+        ("Звук", "ms-settings:sound"),
+        ("Принтеры и сканеры", "ms-settings:printers"),
+    ],
+    &[
+        ("Сеть и Интернет", "ms-settings:network-status"),
+        ("Ethernet", "ms-settings:network-ethernet"),
+        ("VPN", "ms-settings:network-vpn"),
+        ("Прокси", "ms-settings:network-proxy"),
+    ],
+    &[
+        ("Питание и батарея", "ms-settings:powersleep"),
+        ("Экономия заряда", "ms-settings:batterysaver"),
+    ],
+    &[
+        ("Размер текста", "ms-settings:easeofaccess-display"),
+        ("Экранная лупа", "ms-settings:easeofaccess-magnifier"),
+        ("Контрастные темы", "ms-settings:easeofaccess-highcontrast"),
+        ("Клавиатура", "ms-settings:easeofaccess-keyboard"),
+    ],
+    &[
+        ("Основной дисплей", "resolution"),
+        ("Параметры дисплея", "ms-settings:display"),
+        ("Параметры графики", "ms-settings:display-advancedgraphics"),
+        ("Многозадачность", "ms-settings:multitasking"),
+    ],
+    &[
+        (
+            "Фон рабочего стола",
+            "ms-settings:personalization-background",
+        ),
+        ("Цвета", "ms-settings:personalization-colors"),
+        ("Экран блокировки", "ms-settings:lockscreen"),
+        ("Установить обои Tide", "tide"),
+    ],
 ];
-const DESC: [&str; 10] = [
-    "Управление автозапуском и основными параметрами Dock.",
-    "Режим стекла и оформление Windows.",
-    "Поведение Dock и фон рабочего стола.",
-    "Видимость дополнительных значков.",
-    "Горячая клавиша и параметры поиска.",
-    "Выберите поле ввода и нажмите Win+H.",
-    "Управление уведомлениями Windows.",
-    "Обмен файлами с устройствами поблизости.",
-    "Оболочка для Windows 11.",
-    "Подключение наушников и выбор аудиовыхода.",
-];
+
+#[test]
+fn every_settings_row_fits_and_has_a_click_target() {
+    for rows in ROWS {
+        for (i, &(label, id)) in rows.iter().enumerate() {
+            assert!(!label.is_empty() && !id.is_empty() && !label.contains("??"));
+            assert!(row_top(i) + ROW_HEIGHT <= 585);
+            assert_eq!(row(690, row_top(i) + ROW_HEIGHT / 2, rows.len()), Some(i));
+        }
+    }
+}

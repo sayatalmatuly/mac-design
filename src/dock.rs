@@ -3,7 +3,7 @@ pub fn scale(width: i32, height: i32) -> f32 {
 }
 
 fn slot_width(count: usize, width: f32) -> f32 {
-    ((width - 68.) / (count + 1) as f32).min(67.)
+    ((width - 68.) / (count + 2) as f32).min(67.)
 }
 fn hit(x: f32, count: usize, slot: f32) -> Option<usize> {
     let end = 20. + count as f32 * slot;
@@ -11,6 +11,8 @@ fn hit(x: f32, count: usize, slot: f32) -> Option<usize> {
         Some(((x - 20.) / slot) as usize)
     } else if (x - (end + 26. + slot * 0.5)).abs() <= slot * 0.4 {
         Some(count)
+    } else if (x - (end + 26. + slot * 1.5)).abs() <= slot * 0.4 {
+        Some(count + 1)
     } else {
         None
     }
@@ -23,6 +25,7 @@ use crate::{
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::Instant,
 };
 use windows::{
     Win32::{
@@ -37,15 +40,46 @@ use windows::{
     core::{Error, HSTRING, Result},
 };
 
+#[derive(Debug, PartialEq)]
+enum Action {
+    Launch,
+    Minimize,
+    Restore,
+    Focus,
+}
+
+fn action(window: Option<(bool, bool)>) -> Action {
+    match window {
+        None => Action::Launch,
+        Some((_, true)) => Action::Restore,
+        Some((true, false)) => Action::Minimize,
+        Some((false, false)) => Action::Focus,
+    }
+}
+
+fn lift(t: f32) -> f32 {
+    let (phase, height) = if t < 0.32 {
+        (t / 0.32, 22.)
+    } else {
+        ((t - 0.32) / 0.18, 6.)
+    };
+    height * 4. * phase * (1. - phase).max(0.)
+}
+
+const DOWNLOADS: &str = "shell:Downloads";
+pub const BOUNCE: usize = 2;
+
 pub struct Dock {
     apps: Vec<App>,
     trash: Option<ID2D1Bitmap>,
+    downloads: Option<ID2D1Bitmap>,
     file: PathBuf,
     slot: f32,
     pub scale: f32,
     hover: Option<f32>,
     preview: Option<Preview>,
     pressed: Option<usize>,
+    bounce: Option<(usize, Instant)>,
     pub auto_hide: bool,
     pub area: Area,
 }
@@ -101,9 +135,11 @@ impl Dock {
             file,
             auto_hide,
             trash: None,
+            downloads: None,
             slot: 0.,
             scale,
             pressed: None,
+            bounce: None,
             hover: None,
             preview: None,
             area: Area {
@@ -115,7 +151,7 @@ impl Dock {
         };
         dock.sync()?;
         dock.slot = slot_width(dock.apps.len(), width as f32 / scale);
-        let w = ((66. + (dock.apps.len() + 1) as f32 * dock.slot) * scale).round() as i32;
+        let w = ((66. + (dock.apps.len() + 2) as f32 * dock.slot) * scale).round() as i32;
         let h = (124. * scale).round() as i32;
         dock.area = Area {
             x: (width - w) / 2,
@@ -170,13 +206,14 @@ impl Dock {
         for app in self.apps.iter_mut().take(64) {
             app.bitmap = apps::icon(&app.path, rt).ok();
         }
+        self.downloads = apps::icon(DOWNLOADS, rt).ok();
         self.trash = apps::icon(TRASH, rt).ok();
     }
 
     pub fn paint(&self, rt: &ID2D1RenderTarget, white: &ID2D1SolidColorBrush) -> Result<()> {
-        let tint = fill(rt, 0xffffff, 0.16)?;
-        let edge = fill(rt, 0xffffff, 0.33)?;
-        let shadow = fill(rt, 0x000000, 0.32)?;
+        let tint = fill(rt, 0xf6f9ff, 0.89)?;
+        let edge = fill(rt, 0xffffff, 0.58)?;
+        let shadow = fill(rt, 0x08112a, 0.24)?;
         let tile = |cx: f32, cy: f32, size: f32| {
             let r = size / 2.;
             D2D1_ROUNDED_RECT {
@@ -186,30 +223,44 @@ impl Dock {
                     right: cx + r,
                     bottom: cy + r,
                 },
-                radiusX: r * 0.46,
-                radiusY: r * 0.46,
+                radiusX: r * 0.49,
+                radiusY: r * 0.49,
             }
         };
         unsafe {
+            let dot = fill(rt, 0x07162b, 0.93)?;
+            let pinned = self.apps.iter().take_while(|a| a.pinned).count();
+            if pinned > 0 && pinned < self.apps.len() {
+                let x = 20. + self.slot * pinned as f32;
+                rt.FillRectangle(
+                    &D2D_RECT_F {
+                        left: x,
+                        right: x + 1.,
+                        top: 51.,
+                        bottom: 107.,
+                    },
+                    &shadow,
+                );
+            }
             let sep = 33. + self.slot * self.apps.len() as f32;
             rt.FillRectangle(
                 &D2D_RECT_F {
                     left: sep,
-                    top: 48.,
+                    top: 50.,
                     right: sep + 1.,
-                    bottom: 110.,
+                    bottom: 108.,
                 },
                 &edge,
             );
             let dragged = self
                 .pressed
                 .filter(|&i| i < self.apps.len() && self.hover.is_some());
-            for i in (0..=self.apps.len())
+            for i in (0..self.apps.len() + 2)
                 .filter(|&i| Some(i) != dragged)
                 .chain(dragged)
             {
-                let trash = i == self.apps.len();
-                let center = 20. + (i as f32 + 0.5) * self.slot + if trash { 26. } else { 0. };
+                let utility = i >= self.apps.len();
+                let center = 20. + (i as f32 + 0.5) * self.slot + if utility { 26. } else { 0. };
                 let center = if Some(i) == dragged {
                     self.hover
                         .unwrap()
@@ -219,16 +270,22 @@ impl Dock {
                 };
                 let dx = self.hover.map_or(3., |x| (center - x) / self.slot);
                 let zoom = (1. - dx.abs() / 1.55).max(0.);
-                let size = self.slot * 0.8 * (1. + 0.48 * zoom);
-                let cy = 79. - zoom * 14.;
-                let cx = center + dx * zoom * 22.;
+                let size = self.slot * 0.77 * (1. + 0.43 * zoom);
+                let jump = self
+                    .bounce
+                    .filter(|(idx, _)| *idx == i)
+                    .map_or(0., |(_, t)| lift(t.elapsed().as_secs_f32()));
+                let cy = 77. - zoom * 11. - jump;
+                let cx = center + dx * zoom * 30.;
                 let shape = tile(cx, cy, size);
-                if !trash {
+                if !utility {
                     rt.FillRoundedRectangle(&tile(cx, cy + 2., size), &shadow);
                     rt.FillRoundedRectangle(&shape, &tint);
                     rt.DrawRoundedRectangle(&shape, &edge, 0.85, None);
                 }
-                let bitmap = if trash {
+                let bitmap = if i == self.apps.len() {
+                    self.downloads.as_ref()
+                } else if utility {
                     self.trash.as_ref()
                 } else {
                     self.apps[i].bitmap.as_ref()
@@ -236,7 +293,7 @@ impl Dock {
                 if let Some(icon) = bitmap {
                     rt.DrawBitmap(
                         icon,
-                        Some(&tile(cx, cy, size * if trash { 1. } else { 0.77 }).rect),
+                        Some(&tile(cx, cy, size * if utility { 1. } else { 0.81 }).rect),
                         1.,
                         D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                         None,
@@ -244,11 +301,12 @@ impl Dock {
                 } else {
                     rt.DrawRoundedRectangle(&tile(cx, cy, size * 0.55), white, 2., None);
                 }
-                if !trash && !self.apps[i].windows.is_empty() {
-                    let mut point = tile(cx, 114., 4.);
-                    point.radiusX = 2.;
-                    point.radiusY = 2.;
-                    rt.FillRoundedRectangle(&point, white);
+                if !utility && !self.apps[i].windows.is_empty() {
+                    let mut point = tile(cx, 111., 5.);
+                    point.radiusX = 2.5;
+                    point.radiusY = 2.5;
+                    rt.DrawRoundedRectangle(&point, &edge, 1.4, None);
+                    rt.FillRoundedRectangle(&point, &dot);
                 }
             }
         }
@@ -322,7 +380,7 @@ impl Dock {
         unsafe {
             let clip = CreateRectRgn(
                 0,
-                if self.hover.is_some() {
+                if self.hover.is_some() || self.bouncing() {
                     0
                 } else {
                     (36. * self.scale) as i32
@@ -336,6 +394,33 @@ impl Dock {
         }
     }
 
+    pub fn bouncing(&self) -> bool {
+        self.bounce.is_some()
+    }
+
+    pub fn tick(&mut self, hwnd: HWND) {
+        if self
+            .bounce
+            .is_none_or(|(_, start)| start.elapsed().as_millis() >= 500)
+        {
+            self.bounce = None;
+            unsafe {
+                let _ = KillTimer(Some(hwnd), BOUNCE);
+            }
+            self.clip(hwnd);
+        }
+    }
+
+    fn pin(&mut self, i: usize, pin: bool) -> Result<bool> {
+        let old = self.apps[i].pinned;
+        self.apps[i].pinned = pin;
+        if let Err(error) = self.save() {
+            self.apps[i].pinned = old;
+            return Err(error);
+        }
+        Ok(true)
+    }
+
     pub fn press(&mut self, hwnd: HWND, x: f32) {
         self.preview = None;
         self.pressed = hit(x, self.apps.len(), self.slot);
@@ -346,12 +431,15 @@ impl Dock {
         }
     }
 
-    pub fn release(&mut self, x: f32, y: f32) -> Result<bool> {
+    pub fn release(&mut self, hwnd: HWND, x: f32, y: f32) -> Result<bool> {
         let Some(from) = self.pressed.take() else {
             return Ok(false);
         };
         unsafe {
             let _ = ReleaseCapture();
+        }
+        if y < -12. && self.apps.get(from).is_some_and(|a| a.pinned) {
+            return self.pin(from, false);
         }
         if !(0. ..124.).contains(&y) {
             return Ok(false);
@@ -359,22 +447,79 @@ impl Dock {
         if let Some(to) = hit(x, self.apps.len(), self.slot) {
             if from == to {
                 if let Some(app) = self.apps.get(from) {
-                    app.activate()?
+                    // The shell hook may still be waiting for the next sync tick.
+                    let running = apps::running()?
+                        .into_iter()
+                        .find(|a| a.launch.eq_ignore_ascii_case(&app.launch));
+                    unsafe {
+                        let fg = GetForegroundWindow();
+                        let target = running.as_ref().and_then(|app| {
+                            app.windows
+                                .iter()
+                                .find(|&&h| h == fg)
+                                .or_else(|| app.windows.first())
+                                .copied()
+                        });
+                        match (
+                            action(target.map(|w| (w == fg, IsIconic(w).as_bool()))),
+                            target,
+                        ) {
+                            (Action::Minimize, Some(w)) => {
+                                ShowWindowAsync(w, SW_MINIMIZE).ok()?;
+                                return Ok(false);
+                            }
+                            (Action::Restore, Some(w)) => {
+                                ShowWindowAsync(w, SW_RESTORE).ok()?;
+                                let _ = SetForegroundWindow(w);
+                            }
+                            (Action::Focus, Some(w)) => {
+                                let _ = SetForegroundWindow(w);
+                            }
+                            _ => apps::open(&app.launch)?,
+                        }
+                        let mut animate = windows::core::BOOL(1);
+                        let _ = SystemParametersInfoW(
+                            SPI_GETCLIENTAREAANIMATION,
+                            0,
+                            Some((&mut animate as *mut windows::core::BOOL).cast()),
+                            Default::default(),
+                        );
+                        if animate.as_bool() && SetTimer(Some(hwnd), BOUNCE, 16, None) != 0 {
+                            self.bounce = Some((from, Instant::now()));
+                            self.clip(hwnd);
+                        }
+                    }
                 } else {
-                    apps::open(TRASH)?
+                    apps::open(if from == self.apps.len() {
+                        DOWNLOADS
+                    } else {
+                        TRASH
+                    })?
                 }
             } else if from < self.apps.len() && to < self.apps.len() {
                 let mut app = self.apps.remove(from);
+                let pinned = app.pinned;
                 app.pinned = true;
                 self.apps.insert(to, app);
-                self.save()?;
+                if let Err(e) = self.save() {
+                    let mut app = self.apps.remove(to);
+                    app.pinned = pinned;
+                    self.apps.insert(from, app);
+                    return Err(e);
+                }
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    pub fn menu(&mut self, hwnd: HWND, x: f32, live: &mut bool) -> Result<bool> {
+    pub fn menu(
+        &mut self,
+        hwnd: HWND,
+        x: f32,
+        live: &mut bool,
+        gpu: &crate::render::Gpu,
+    ) -> Result<bool> {
         self.preview = None;
         let i = hit(x, self.apps.len(), self.slot);
         let app = i.and_then(|idx| self.apps.get(idx));
@@ -420,7 +565,11 @@ impl Dock {
                         )?;
                     }
                 } else {
-                    add(3, crate::locale::tr("Открыть корзину"))?
+                    if i == Some(self.apps.len()) {
+                        add(7, crate::locale::tr("Открыть загрузки"))?;
+                    } else if i == Some(self.apps.len() + 1) {
+                        add(3, crate::locale::tr("Открыть корзину"))?;
+                    }
                 }
                 AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
                 add(
@@ -442,31 +591,30 @@ impl Dock {
                 add(6, crate::locale::tr("Выйти из glasshell"))?;
                 let mut p = POINT::default();
                 GetCursorPos(&mut p)?;
+                let prior = GetForegroundWindow();
                 let _ = SetForegroundWindow(hwnd);
-                Ok(TrackPopupMenu(
-                    menu,
-                    TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
-                    p.x,
-                    p.y,
-                    None,
-                    hwnd,
-                    None,
-                )
-                .0 as usize)
+                let choice =
+                    crate::flyout::track(gpu, hwnd, menu, p, self.scale, crate::flyout::Kind::Dock);
+                if GetForegroundWindow() == hwnd && IsWindow(Some(prior)).as_bool() {
+                    let _ = SetForegroundWindow(prior);
+                }
+                choice
             })();
             DestroyMenu(menu)?;
             match selection? {
                 1 => apps::open(&app.unwrap().launch)?,
                 2 => {
                     let idx = i.unwrap();
-                    self.apps[idx].pinned = !self.apps[idx].pinned;
-                    self.save()?;
-                    return Ok(true);
+                    return self.pin(idx, !self.apps[idx].pinned);
                 }
                 3 => apps::open(TRASH)?,
+                7 => apps::open(DOWNLOADS)?,
                 4 => {
                     self.auto_hide = !self.auto_hide;
-                    self.save()?;
+                    if let Err(e) = self.save() {
+                        self.auto_hide = !self.auto_hide;
+                        return Err(e);
+                    }
                 }
                 5 => *live = !*live,
                 6 => PostQuitMessage(0),
@@ -578,6 +726,17 @@ impl Drop for Preview {
 mod tests {
     use super::*;
     #[test]
+    fn click_follows_window_state_and_bounce_settles() {
+        assert_eq!(action(None), Action::Launch);
+        assert_eq!(action(Some((true, false))), Action::Minimize);
+        assert_eq!(action(Some((false, false))), Action::Focus);
+        assert_eq!(action(Some((true, true))), Action::Restore);
+        assert_eq!(action(Some((false, true))), Action::Restore);
+        assert_eq!(lift(0.), 0.);
+        assert!(lift(0.16) > lift(0.41));
+        assert_eq!(lift(0.55), 0.);
+    }
+    #[test]
     fn preview_fits_source_and_screen() {
         let source = SIZE { cx: 1920, cy: 1080 };
         assert_eq!(preview_size(source, 1.), Some((272, 153)));
@@ -594,7 +753,7 @@ mod tests {
     #[test]
     fn fits_reference_and_shrinks_on_small_displays() {
         assert_eq!(slot_width(15, 1920.), 67.);
-        assert!(slot_width(30, 1024.) * 31. + 66. <= 1024.);
+        assert!(slot_width(30, 1024.) * 32. + 66. <= 1024.);
     }
     #[test]
     fn divider_and_outer_padding_do_not_launch_apps() {
@@ -604,5 +763,7 @@ mod tests {
         assert_eq!(hit(229., 3, 67.), None);
         assert_eq!(hit(271., 3, 67.), Some(3));
         assert_eq!(hit(312., 3, 67.), None);
+        assert_eq!(hit(347., 3, 67.), Some(4));
+        assert_eq!(hit(390., 3, 67.), None);
     }
 }
